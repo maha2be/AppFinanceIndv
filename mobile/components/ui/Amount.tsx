@@ -11,6 +11,8 @@ interface AmountProps {
   size?: 'body' | 'large' | 'hero';
   /** Show + / - before the figure. */
   signed?: boolean;
+  /** Hide the numeric figure for privacy mode. */
+  masked?: boolean;
   style?: StyleProp<TextStyle>;
 }
 
@@ -18,7 +20,14 @@ interface AmountProps {
  * Money figure with tabular digits, so columns line up across rows.
  * Sign is rendered as text, never color alone.
  */
-export function Amount({ value, tone = 'neutral', size = 'body', signed = false, style }: AmountProps) {
+export function Amount({
+  value,
+  tone = 'neutral',
+  size = 'body',
+  signed = false,
+  masked = false,
+  style,
+}: AmountProps) {
   const { colors } = useTheme();
   const sign = signed ? (value > 0 ? '+' : value < 0 ? '−' : '') : '';
   const magnitude = Math.abs(value);
@@ -34,13 +43,12 @@ export function Amount({ value, tone = 'neutral', size = 'body', signed = false,
   return (
     <Text
       style={[styles.base, styles[size], { color: toneColor[tone] }, style]}
-      accessibilityLabel={`${sign}${formatRupiah(magnitude)}`}
+      accessibilityLabel={masked ? 'Nominal disembunyikan' : `${sign}${formatRupiah(magnitude)}`}
       numberOfLines={1}
       ellipsizeMode="tail"
       allowFontScaling
     >
-      {sign}
-      {formatRupiah(magnitude).replace('-', '')}
+      {masked ? 'Rp ••••••' : `${sign}${formatRupiah(magnitude).replace('-', '')}`}
     </Text>
   );
 }

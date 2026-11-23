@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Image, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { router, useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { Fonts, Radius, Space } from '../../utils/theme';
@@ -9,6 +9,8 @@ import { ReportSummaryCard } from '../../components/ReportSummaryCard';
 import { QuickInputBar } from '../../components/QuickInputBar';
 import { TransactionCard } from '../../components/TransactionCard';
 import { DebtSummaryCard } from '../../components/DebtSummaryCard';
+import { Card } from '../../components/ui/Card';
+import { Progress } from '../../components/ui/Progress';
 import { SectionHeader } from '../../components/ui/SectionHeader';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { ErrorState } from '../../components/ui/ErrorState';
@@ -18,12 +20,16 @@ import { TutorialTarget } from '../../components/tutorial/TutorialTarget';
 import { reportApi } from '../../services/reports';
 import { budgetApi } from '../../services/budgets';
 import { transactionApi } from '../../services/transactions';
-import { authApi } from '../../services/auth';
+import { authApi, describeApiError } from '../../services/auth';
 import { debtApi } from '../../services/debts';
-import { describeApiError } from '../../services/auth';
 import { syncInstallmentReminders } from '../../services/installmentNotifications';
 import { findUrgentInstallments } from '../../utils/installmentReminders';
-import { summarizeBudgetAlertBanner } from '../../utils/budgets';
+import {
+  budgetStatusLabel,
+  clampedBudgetPercent,
+  summarizeBudgetAlertBanner,
+} from '../../utils/budgets';
+import { getTimeGreeting, MASKED_AMOUNT } from '../../utils/homeDashboard';
 import { formatDateIndo, formatRupiah } from '../../utils/formatRupiah';
 import { localTodayIso } from '../../utils/date';
 
@@ -56,12 +62,15 @@ export default function DashboardScreen() {
   const [debtSummary, setDebtSummary] = useState<DebtSummary | null>(null);
   const [activeDebts, setActiveDebts] = useState<Debt[]>([]);
   const [budgetOverview, setBudgetOverview] = useState<BudgetOverview | null>(null);
+  const [amountsHidden, setAmountsHidden] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const mountedRef = useRef(true);
   const requestSeqRef = useRef(0);
   const reportSeqRef = useRef(0);
   const reportPeriodRef = useRef<HomeReportPeriod>('daily');
+  const { width, fontScale } = useWindowDimensions();
+  const compactShortcuts = width < 360 || fontScale > 1.3;
   const theme = useTheme();
   const { colors } = theme;
   const styles = useStyles(theme);
@@ -177,119 +186,319 @@ export default function DashboardScreen() {
       ? summarizeBudgetAlertBanner(budgetOverview, formatRupiah)
       : null;
 
+  const initial = user?.first_name?.trim().charAt(0).toUpperCase();
+  const timeGreeting = getTimeGreeting();
+  const budgetIssuesCount =
+    (budgetOverview?.warning_count ?? 0) + (budgetOverview?.exceeded_count ?? 0);
+  const dueSoonCount = debtSummary?.due_soon_count ?? 0;
+
+  const featuredBudget =
+    budgetOverview?.overall_budget ?? budgetOverview?.category_budgets?.[0] ?? null;
+  const featuredBudgetTone = featuredBudget
+    ? featuredBudget.status === 'exceeded'
+      ? colors.expense
+      : featuredBudget.status === 'warning'
+      ? colors.investment
+      : colors.income
+    : colors.income;
+
+  const shortcuts: ReadonlyArray<{
+    key: string;
+    label: string;
+    icon: keyof typeof Ionicons.glyphMap;
+    route: string;
+    badge?: string;
+    badgeAlert?: boolean;
+  }> = [
+    {
+      key: 'budgets',
+      label: 'Anggaran',
+      icon: 'pie-chart-outline',
+      route: '/budgets',
+      badge: budgetIssuesCount > 0 ? String(budgetIssuesCount) : undefined,
+      badgeAlert: (budgetOverview?.exceeded_count ?? 0) > 0,
+    },
+    {
+      key: 'shopping',
+      label: 'Belanja',
+      icon: 'cart-outline',
+      route: '/shopping-lists',
+    },
+    {
+      key: 'debts',
+      label: 'Hutang',
+      icon: 'swap-horizontal-outline',
+      route: '/debts',
+      badge: dueSoonCount > 0 ? String(dueSoonCount) : undefined,
+      badgeAlert: urgentInstallments.some((item) => item.urgency === 'overdue'),
+    },
+    {
+      key: 'recurring',
+      label: 'Berulang',
+      icon: 'repeat-outline',
+      route: '/recurring',
+    },
+  ];
+
   return (
     <Screen tutorialScrollId="home" refreshing={refreshing} onRefresh={onRefresh}>
       <FadeIn>
-        <Text style={styles.date}>{formatDateIndo(localTodayIso())}</Text>
-        <Text style={styles.greeting} numberOfLines={1}>
-          Halo, {user?.first_name || 'Pengguna'}
-        </Text>
+        <View style={styles.headerBar}>
+          <Pressable
+            onPress={() => router.push('/(tabs)/me')}
+            disabled={false}
+            accessibilityRole="button"
+            accessibilityLabel="Buka profil saya"
+            style={({ pressed }) => [styles.avatarButton, pressed && styles.pressed]}
+          >
+            {user?.avatar_url ? (
+              <Image
+                source={{ uri: user.avatar_url }}
+                style={styles.avatarImage}
+                resizeMode="cover"
+              />
+            ) : initial ? (
+              <Text style={styles.avatarInitial}>{initial}</Text>
+            ) : (
+              <Ionicons name="person-outline" size={18} color={colors.inkSoft} />
+            )}
+          </Pressable>
+
+          <View style={styles.headerText}>
+            <Text style={styles.date} numberOfLines={1}>
+              {`${timeGreeting} · ${formatDateIndo(localTodayIso())}`}
+            </Text>
+            <Text style={styles.greeting} numberOfLines={1}>
+              {`Halo, ${user?.first_name || 'Pengguna'}`}
+            </Text>
+          </View>
+
+          <Pressable
+            onPress={() => setAmountsHidden((prev) => !prev)}
+            disabled={false}
+            hitSlop={6}
+            accessibilityRole="button"
+            accessibilityLabel={amountsHidden ? 'Tampilkan nominal' : 'Sembunyikan nominal'}
+            accessibilityState={{ selected: amountsHidden }}
+            style={({ pressed }) => [styles.eyeButton, pressed && styles.pressed]}
+          >
+            <Ionicons
+              name={amountsHidden ? 'eye-off-outline' : 'eye-outline'}
+              size={18}
+              color={colors.inkSoft}
+            />
+          </Pressable>
+        </View>
       </FadeIn>
 
-      <FadeIn delay={60}>
+      <FadeIn delay={50}>
         {error ? <ErrorState message={error} onRetry={loadData} /> : null}
-        {topUrgent ? (
-          <Pressable
-            onPress={() => router.push('/debts')}
-            disabled={false}
-            accessibilityRole="button"
-            accessibilityLabel="Notifikasi segera bayar cicilan"
-            accessibilityHint={topUrgent.detail}
-            style={({ pressed }) => [
-              styles.reminderBanner,
-              topUrgent.urgency === 'overdue' && styles.reminderBannerOverdue,
-              pressed && styles.pressed,
-            ]}
-          >
-            <View
-              style={[
-                styles.reminderIconWrap,
-                topUrgent.urgency === 'overdue' && styles.reminderIconWrapOverdue,
-              ]}
-            >
-              <Ionicons
-                name="notifications-outline"
-                size={18}
-                color={topUrgent.urgency === 'overdue' ? colors.danger : colors.investment}
-              />
-            </View>
-            <View style={styles.reminderBody}>
-              <Text
-                style={[
-                  styles.reminderTitle,
-                  topUrgent.urgency === 'overdue' && styles.reminderTitleOverdue,
-                ]}
-              >
-                {urgentInstallments.length > 1
-                  ? `Segera bayar ${urgentInstallments.length} cicilan`
-                  : 'Segera bayar cicilan'}
-              </Text>
-              <Text style={styles.reminderDetail} numberOfLines={2}>
-                {topUrgent.detail}
-              </Text>
-            </View>
-            <Ionicons name="chevron-forward" size={18} color={colors.inkMuted} />
-          </Pressable>
-        ) : null}
-        {budgetAlert ? (
-          <Pressable
-            onPress={() => router.push('/budgets')}
-            disabled={false}
-            accessibilityRole="button"
-            accessibilityLabel={budgetAlert.title}
-            accessibilityHint={budgetAlert.detail}
-            style={({ pressed }) => [
-              styles.reminderBanner,
-              budgetAlert.tone === 'exceeded' && styles.reminderBannerOverdue,
-              pressed && styles.pressed,
-            ]}
-          >
-            <View
-              style={[
-                styles.reminderIconWrap,
-                budgetAlert.tone === 'exceeded' && styles.reminderIconWrapOverdue,
-              ]}
-            >
-              <Ionicons
-                name="pie-chart-outline"
-                size={18}
-                color={budgetAlert.tone === 'exceeded' ? colors.danger : colors.investment}
-              />
-            </View>
-            <View style={styles.reminderBody}>
-              <Text
-                style={[
-                  styles.reminderTitle,
-                  budgetAlert.tone === 'exceeded' && styles.reminderTitleOverdue,
-                ]}
-              >
-                {budgetAlert.title}
-              </Text>
-              <Text style={styles.reminderDetail} numberOfLines={2}>
-                {budgetAlert.detail}
-              </Text>
-            </View>
-            <Ionicons name="chevron-forward" size={18} color={colors.inkMuted} />
-          </Pressable>
-        ) : null}
         <TutorialTarget id="home.summary" trimBottom={Space.lg}>
           <ReportSummaryCard
             report={report}
             periodLabel={PERIOD_LABEL[reportPeriod]}
             onTogglePeriod={handleTogglePeriod}
             periodLoading={periodLoading}
+            masked={amountsHidden}
+            onPressDetails={() => router.push('/(tabs)/reports')}
           />
         </TutorialTarget>
       </FadeIn>
 
-      <FadeIn delay={120}>
+      <FadeIn delay={90}>
         <TutorialTarget id="home.quickInput" trimBottom={Space.lg}>
-          <SectionHeader title="Catat cepat" />
+          <SectionHeader
+            title="Catat cepat"
+            actionLabel="Form lengkap"
+            onAction={() => router.push('/(tabs)/add')}
+          />
           <QuickInputBar onSuccess={loadData} />
         </TutorialTarget>
       </FadeIn>
 
-      <FadeIn delay={180}>
+      <FadeIn delay={120}>
+        <View style={[styles.shortcutsGrid, compactShortcuts && styles.shortcutsGridCompact]}>
+          {shortcuts.map((item) => (
+            <Pressable
+              key={item.key}
+              onPress={() => router.push(item.route as never)}
+              disabled={false}
+              accessibilityRole="button"
+              accessibilityLabel={`Buka ${item.label}`}
+              style={({ pressed }) => [
+                styles.shortcutTile,
+                compactShortcuts && styles.shortcutTileCompact,
+                pressed && styles.pressed,
+              ]}
+            >
+              <View style={styles.shortcutIconWrap}>
+                <Ionicons name={item.icon} size={18} color={colors.ink} />
+                {item.badge ? (
+                  <View
+                    style={[
+                      styles.shortcutBadge,
+                      { backgroundColor: item.badgeAlert ? colors.danger : colors.investment },
+                    ]}
+                  >
+                    <Text style={styles.shortcutBadgeText}>{item.badge}</Text>
+                  </View>
+                ) : null}
+              </View>
+              <Text style={styles.shortcutLabel} numberOfLines={1}>
+                {item.label}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
+      </FadeIn>
+
+      {topUrgent || budgetAlert ? (
+        <FadeIn delay={150}>
+          <View style={styles.alertsStack}>
+            {topUrgent ? (
+              <Pressable
+                onPress={() => router.push('/debts')}
+                disabled={false}
+                accessibilityRole="button"
+                accessibilityLabel="Notifikasi segera bayar cicilan"
+                accessibilityHint={topUrgent.detail}
+                style={({ pressed }) => [
+                  styles.alertBanner,
+                  topUrgent.urgency === 'overdue' && styles.alertBannerOverdue,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <View
+                  style={[
+                    styles.alertAccent,
+                    {
+                      backgroundColor:
+                        topUrgent.urgency === 'overdue' ? colors.danger : colors.investment,
+                    },
+                  ]}
+                />
+                <View style={styles.alertIconWrap}>
+                  <Ionicons
+                    name="notifications-outline"
+                    size={17}
+                    color={topUrgent.urgency === 'overdue' ? colors.danger : colors.investment}
+                  />
+                </View>
+                <View style={styles.alertBody}>
+                  <Text
+                    style={[
+                      styles.alertTitle,
+                      topUrgent.urgency === 'overdue' && styles.alertTitleOverdue,
+                    ]}
+                  >
+                    {urgentInstallments.length > 1
+                      ? `Segera bayar ${urgentInstallments.length} cicilan`
+                      : 'Segera bayar cicilan'}
+                  </Text>
+                  <Text style={styles.alertDetail} numberOfLines={2}>
+                    {topUrgent.detail}
+                  </Text>
+                </View>
+                <Ionicons name="chevron-forward" size={16} color={colors.inkMuted} />
+              </Pressable>
+            ) : null}
+
+            {budgetAlert ? (
+              <Pressable
+                onPress={() => router.push('/budgets')}
+                disabled={false}
+                accessibilityRole="button"
+                accessibilityLabel={budgetAlert.title}
+                accessibilityHint={budgetAlert.detail}
+                style={({ pressed }) => [
+                  styles.alertBanner,
+                  budgetAlert.tone === 'exceeded' && styles.alertBannerOverdue,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <View
+                  style={[
+                    styles.alertAccent,
+                    {
+                      backgroundColor:
+                        budgetAlert.tone === 'exceeded' ? colors.danger : colors.investment,
+                    },
+                  ]}
+                />
+                <View style={styles.alertIconWrap}>
+                  <Ionicons
+                    name="pie-chart-outline"
+                    size={17}
+                    color={budgetAlert.tone === 'exceeded' ? colors.danger : colors.investment}
+                  />
+                </View>
+                <View style={styles.alertBody}>
+                  <Text
+                    style={[
+                      styles.alertTitle,
+                      budgetAlert.tone === 'exceeded' && styles.alertTitleOverdue,
+                    ]}
+                  >
+                    {budgetAlert.title}
+                  </Text>
+                  <Text style={styles.alertDetail} numberOfLines={2}>
+                    {budgetAlert.detail}
+                  </Text>
+                </View>
+                <Ionicons name="chevron-forward" size={16} color={colors.inkMuted} />
+              </Pressable>
+            ) : null}
+          </View>
+        </FadeIn>
+      ) : null}
+
+      {featuredBudget ? (
+        <FadeIn delay={170}>
+          <SectionHeader
+            title="Anggaran bulan ini"
+            actionLabel="Kelola"
+            onAction={() => router.push('/budgets')}
+          />
+          <Pressable
+            onPress={() => router.push('/budgets')}
+            disabled={false}
+            accessibilityRole="button"
+            accessibilityLabel="Buka anggaran pribadi"
+            style={({ pressed }) => (pressed ? styles.pressed : null)}
+          >
+            <Card style={styles.budgetCard}>
+              <View style={styles.budgetTopRow}>
+                <Text style={styles.budgetName} numberOfLines={1}>
+                  {featuredBudget.category_name || 'Total pengeluaran bulanan'}
+                </Text>
+                <Text style={[styles.budgetBadge, { color: featuredBudgetTone }]}>
+                  {`${Math.round(featuredBudget.percentage)}% · ${budgetStatusLabel(featuredBudget.status)}`}
+                </Text>
+              </View>
+              <Progress
+                value={clampedBudgetPercent(featuredBudget.percentage)}
+                color={featuredBudgetTone}
+              />
+              <View style={styles.budgetMetaRow}>
+                <Text style={styles.budgetMeta}>
+                  {amountsHidden
+                    ? `${MASKED_AMOUNT} / ${MASKED_AMOUNT}`
+                    : `${formatRupiah(featuredBudget.spent)} / ${formatRupiah(featuredBudget.amount)}`}
+                </Text>
+                <Text style={[styles.budgetRemaining, { color: featuredBudgetTone }]}>
+                  {amountsHidden
+                    ? 'Tersembunyi'
+                    : featuredBudget.remaining >= 0
+                    ? `Sisa ${formatRupiah(featuredBudget.remaining)}`
+                    : `Lebih ${formatRupiah(Math.abs(featuredBudget.remaining))}`}
+                </Text>
+              </View>
+            </Card>
+          </Pressable>
+        </FadeIn>
+      ) : null}
+
+      <FadeIn delay={190}>
         <SectionHeader
           title="Hutang & Piutang"
           actionLabel="Lihat"
@@ -301,34 +510,11 @@ export default function DashboardScreen() {
           accessibilityLabel="Buka hutang dan piutang"
           style={({ pressed }) => (pressed ? styles.pressed : null)}
         >
-          <DebtSummaryCard summary={debtSummary} />
+          <DebtSummaryCard summary={debtSummary} masked={amountsHidden} />
         </Pressable>
       </FadeIn>
 
-      <FadeIn delay={210}>
-        <SectionHeader
-          title="Otomatisasi"
-          actionLabel="Kelola"
-          onAction={() => router.push('/recurring')}
-        />
-        <Pressable
-          onPress={() => router.push('/recurring')}
-          accessibilityRole="button"
-          accessibilityLabel="Buka transaksi berulang"
-          style={({ pressed }) => [styles.recurringRow, pressed ? styles.pressed : null]}
-        >
-          <View style={styles.recurringIcon}>
-            <Ionicons name="repeat" size={17} color={colors.inkSoft} />
-          </View>
-          <View style={styles.recurringBody}>
-            <Text style={styles.recurringTitle}>Transaksi berulang</Text>
-            <Text style={styles.recurringHint}>Atur jadwal mingguan atau bulanan</Text>
-          </View>
-          <Ionicons name="chevron-forward" size={18} color={colors.inkMuted} />
-        </Pressable>
-      </FadeIn>
-
-      <FadeIn delay={240}>
+      <FadeIn delay={220}>
         <SectionHeader
           title="Transaksi terbaru"
           actionLabel="Seluruh Transaksi"
@@ -340,20 +526,22 @@ export default function DashboardScreen() {
           <EmptyState
             icon="receipt-outline"
             title="Belum ada transaksi tercatat"
-            message='Ketik "makan 25000" di kolom catat cepat untuk mulai mencatat.'
+            message='Ketik "makan 25rb" di kolom catat cepat untuk mulai mencatat.'
             actionLabel="Catat manual"
             onAction={() => router.push('/(tabs)/add')}
           />
         ) : (
-          <View>
-            {transactions.map((transaction) => (
+          <Card style={styles.ledgerCard} padded={false}>
+            {transactions.map((transaction, index) => (
               <TransactionCard
                 key={transaction.id}
                 transaction={transaction}
+                masked={amountsHidden}
+                last={index === transactions.length - 1}
                 onPress={() => router.push(`/transaction/${transaction.id}`)}
               />
             ))}
-          </View>
+          </Card>
         )}
 
         <Pressable
@@ -374,70 +562,82 @@ export default function DashboardScreen() {
 }
 
 const useStyles = createThemedStyles(({ colors, type }) => StyleSheet.create({
-  date: {
-    ...type.micro,
-    textTransform: 'uppercase',
-    marginBottom: Space.xs,
-  },
-  greeting: {
-    ...type.h1,
-    marginBottom: Space.lg,
-  },
-  reminderBanner: {
+  headerBar: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: Space.md,
-    padding: Space.md,
-    borderRadius: Radius.block,
-    borderWidth: 1,
-    borderColor: colors.lineStrong,
-    backgroundColor: colors.investmentTint,
     marginBottom: Space.lg,
   },
-  reminderBannerOverdue: {
-    borderColor: colors.dangerBorder,
-    backgroundColor: colors.dangerTint,
+  avatarButton: {
+    width: 44,
+    height: 44,
+    borderRadius: Radius.pill,
+    backgroundColor: colors.surfaceAlt,
+    borderWidth: 1,
+    borderColor: colors.lineStrong,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+    flexShrink: 0,
   },
-  reminderIconWrap: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+  avatarImage: {
+    width: '100%',
+    height: '100%',
+  },
+  avatarInitial: {
+    fontFamily: Fonts.serif,
+    fontSize: 22,
+    color: colors.ink,
+  },
+  headerText: {
+    flex: 1,
+    minWidth: 0,
+  },
+  date: {
+    ...type.micro,
+    textTransform: 'uppercase',
+    marginBottom: 2,
+  },
+  greeting: {
+    ...type.h2,
+  },
+  eyeButton: {
+    width: 40,
+    height: 40,
+    borderRadius: Radius.control,
     backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.line,
     alignItems: 'center',
     justifyContent: 'center',
     flexShrink: 0,
   },
-  reminderIconWrapOverdue: {
-    backgroundColor: colors.surface,
+  shortcutsGrid: {
+    flexDirection: 'row',
+    gap: Space.sm,
+    marginBottom: Space.xl,
   },
-  reminderBody: {
+  shortcutsGridCompact: {
+    flexWrap: 'wrap',
+  },
+  shortcutTile: {
     flex: 1,
     minWidth: 0,
-    gap: 2,
-  },
-  reminderTitle: {
-    fontFamily: Fonts.semibold,
-    fontSize: 13,
-    lineHeight: 18,
-    color: colors.investment,
-  },
-  reminderTitleOverdue: {
-    color: colors.danger,
-  },
-  reminderDetail: {
-    ...type.caption,
-    color: colors.ink,
-  },
-  recurringRow: {
-    flexDirection: 'row',
     alignItems: 'center',
-    gap: Space.md,
-    minHeight: 56,
-    paddingVertical: Space.sm,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.line,
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: Space.md,
+    paddingHorizontal: Space.xs,
+    borderRadius: Radius.block,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: colors.surface,
   },
-  recurringIcon: {
+  shortcutTileCompact: {
+    flexBasis: '48%',
+    flexGrow: 1,
+  },
+  shortcutIconWrap: {
     width: 34,
     height: 34,
     borderRadius: 17,
@@ -445,17 +645,122 @@ const useStyles = createThemedStyles(({ colors, type }) => StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  recurringBody: {
+  shortcutBadge: {
+    position: 'absolute',
+    top: -3,
+    right: -4,
+    minWidth: 16,
+    height: 16,
+    borderRadius: 8,
+    paddingHorizontal: 4,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  shortcutBadgeText: {
+    fontFamily: Fonts.semibold,
+    fontSize: 10,
+    lineHeight: 12,
+    color: '#FFFFFF',
+  },
+  shortcutLabel: {
+    fontFamily: Fonts.medium,
+    fontSize: 12,
+    lineHeight: 16,
+    color: colors.ink,
+  },
+  alertsStack: {
+    gap: Space.sm,
+    marginBottom: Space.xl,
+  },
+  alertBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Space.sm + 2,
+    paddingVertical: Space.md,
+    paddingRight: Space.md,
+    paddingLeft: Space.sm,
+    borderRadius: Radius.block,
+    borderWidth: 1,
+    borderColor: colors.lineStrong,
+    backgroundColor: colors.surface,
+    overflow: 'hidden',
+  },
+  alertBannerOverdue: {
+    borderColor: colors.dangerBorder,
+    backgroundColor: colors.dangerTint,
+  },
+  alertAccent: {
+    width: 3,
+    alignSelf: 'stretch',
+    borderRadius: 2,
+  },
+  alertIconWrap: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: colors.surfaceAlt,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  alertBody: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
+  },
+  alertTitle: {
+    fontFamily: Fonts.semibold,
+    fontSize: 13,
+    lineHeight: 18,
+    color: colors.investment,
+  },
+  alertTitleOverdue: {
+    color: colors.danger,
+  },
+  alertDetail: {
+    ...type.caption,
+    color: colors.ink,
+  },
+  budgetCard: {
+    marginBottom: Space.xl,
+    gap: Space.sm,
+  },
+  budgetTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: Space.sm,
+  },
+  budgetName: {
+    ...type.bodyStrong,
     flex: 1,
     minWidth: 0,
   },
-  recurringTitle: {
-    ...type.bodyStrong,
-    color: colors.ink,
+  budgetBadge: {
+    fontFamily: Fonts.semibold,
+    fontSize: 11,
+    lineHeight: 15,
+    fontVariant: ['tabular-nums'],
   },
-  recurringHint: {
+  budgetMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: Space.sm,
+  },
+  budgetMeta: {
     ...type.caption,
-    marginTop: 2,
+    fontVariant: ['tabular-nums'],
+  },
+  budgetRemaining: {
+    fontFamily: Fonts.semibold,
+    fontSize: 12,
+    lineHeight: 16,
+    fontVariant: ['tabular-nums'],
+  },
+  ledgerCard: {
+    paddingHorizontal: Space.lg,
+    marginBottom: Space.sm,
   },
   auditLinkRow: {
     flexDirection: 'row',
@@ -473,6 +778,6 @@ const useStyles = createThemedStyles(({ colors, type }) => StyleSheet.create({
     flex: 1,
   },
   pressed: {
-    opacity: 0.85,
+    opacity: 0.8,
   },
 }));

@@ -10,10 +10,11 @@ import { Skeleton } from './ui/Skeleton';
 
 interface DebtSummaryCardProps {
   summary: DebtSummary | null;
+  masked?: boolean;
 }
 
 /** Two semantic columns plus the net position, set on paper. */
-export function DebtSummaryCard({ summary }: DebtSummaryCardProps) {
+export function DebtSummaryCard({ summary, masked = false }: DebtSummaryCardProps) {
   const theme = useTheme();
   const { colors } = theme;
   const styles = useStyles(theme);
@@ -46,6 +47,7 @@ export function DebtSummaryCard({ summary }: DebtSummaryCardProps) {
           amount={debt}
           count={summary.active_debt_count ?? 0}
           tone="debt"
+          masked={masked}
           styles={styles}
         />
         <View style={styles.divider} />
@@ -55,6 +57,7 @@ export function DebtSummaryCard({ summary }: DebtSummaryCardProps) {
           amount={receivable}
           count={summary.active_receivable_count ?? 0}
           tone="receivable"
+          masked={masked}
           styles={styles}
         />
       </View>
@@ -64,9 +67,10 @@ export function DebtSummaryCard({ summary }: DebtSummaryCardProps) {
         <Amount
           value={net}
           signed
+          masked={masked}
           tone={net >= 0 ? 'income' : 'expense'}
           size="large"
-          style={{ fontSize: amountFontSize(formatRupiah(net), 17, 10) }}
+          style={{ fontSize: masked ? 15 : amountFontSize(formatRupiah(net), 17, 10) }}
         />
       </View>
 
@@ -88,6 +92,7 @@ function Column({
   amount,
   count,
   tone,
+  masked,
   styles,
 }: {
   label: string;
@@ -95,6 +100,7 @@ function Column({
   amount: number;
   count: number;
   tone: 'debt' | 'receivable';
+  masked: boolean;
   styles: ReturnType<typeof useStyles>;
 }) {
   return (
@@ -107,7 +113,8 @@ function Column({
         value={amount}
         tone={tone}
         size="large"
-        style={{ fontSize: amountFontSize(formatRupiah(amount), 17, 10) }}
+        masked={masked}
+        style={{ fontSize: masked ? 15 : amountFontSize(formatRupiah(amount), 17, 10) }}
       />
       <Text style={styles.columnCount}>{count} aktif</Text>
     </View>

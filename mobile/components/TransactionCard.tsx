@@ -10,10 +10,17 @@ import { Amount } from './ui/Amount';
 interface TransactionCardProps {
   transaction: Transaction;
   onPress?: () => void;
+  masked?: boolean;
+  last?: boolean;
 }
 
 /** One ledger line: type mark, label, signed amount, date. */
-export function TransactionCard({ transaction, onPress }: TransactionCardProps) {
+export function TransactionCard({
+  transaction,
+  onPress,
+  masked = false,
+  last = false,
+}: TransactionCardProps) {
   const theme = useTheme();
   const { colors } = theme;
   const styles = useStyles(theme);
@@ -50,7 +57,11 @@ export function TransactionCard({ transaction, onPress }: TransactionCardProps) 
       disabled={!onPress}
       accessibilityRole={onPress ? 'button' : undefined}
       accessibilityLabel={`${title}${a11yDetail}, ${formatDateIndo(transaction.transaction_date)}`}
-      style={({ pressed }) => [styles.row, pressed && onPress ? styles.pressed : null]}
+      style={({ pressed }) => [
+        styles.row,
+        last && styles.lastRow,
+        pressed && onPress ? styles.pressed : null,
+      ]}
     >
       <View style={[styles.mark, { backgroundColor: meta.tint }]}>
         <Ionicons name={meta.icon} size={16} color={meta.color} />
@@ -66,7 +77,7 @@ export function TransactionCard({ transaction, onPress }: TransactionCardProps) 
       </View>
 
       <View style={styles.amountCol}>
-        <Amount value={sign * transaction.amount} tone={meta.tone} signed />
+        <Amount value={sign * transaction.amount} tone={meta.tone} signed masked={masked} />
         <Text style={styles.date}>{formatDateIndo(transaction.transaction_date)}</Text>
       </View>
     </Pressable>
@@ -82,6 +93,9 @@ const useStyles = createThemedStyles(({ colors }) => StyleSheet.create({
     minHeight: 60,
     borderBottomWidth: 1,
     borderBottomColor: colors.line,
+  },
+  lastRow: {
+    borderBottomWidth: 0,
   },
   pressed: {
     opacity: 0.7,

@@ -12,6 +12,7 @@ import { QuickInputPreview } from '../types';
 import { Fonts, Radius, Space } from '../utils/theme';
 import { createThemedStyles, useTheme } from '../services/theme';
 import { formatRupiah } from '../utils/formatRupiah';
+import { QUICK_INPUT_SUGGESTIONS } from '../utils/homeDashboard';
 import { transactionApi } from '../services/transactions';
 import { describeApiError } from '../services/auth';
 
@@ -19,7 +20,7 @@ interface QuickInputBarProps {
   onSuccess?: () => void;
 }
 
-/** Free-text entry: parse on the fly, confirm inline. */
+/** Free-text entry: surface box, suggestion chips, live parse preview, inline save. */
 export function QuickInputBar({ onSuccess }: QuickInputBarProps) {
   const [text, setText] = useState('');
   const [preview, setPreview] = useState<QuickInputPreview | null>(null);
@@ -85,12 +86,14 @@ export function QuickInputBar({ onSuccess }: QuickInputBarProps) {
 
   return (
     <View style={styles.container}>
-      <View style={styles.inputRow}>
-        <Ionicons name="pencil-outline" size={16} color={colors.inkMuted} />
+      <View style={styles.inputBox}>
+        <View style={styles.inputIcon}>
+          <Ionicons name="flash-outline" size={16} color={colors.ink} />
+        </View>
         <TextInput
           value={text}
           onChangeText={handleTextChange}
-          placeholder={'Coba "makan 25000" atau "gaji 5jt"'}
+          placeholder={'Ketik mis. "makan 25000" atau "gaji 5jt"'}
           placeholderTextColor={colors.inkMuted}
           style={styles.input}
           returnKeyType="done"
@@ -105,6 +108,7 @@ export function QuickInputBar({ onSuccess }: QuickInputBarProps) {
             onPress={() => {
               setText('');
               setPreview(null);
+              setError(null);
             }}
             hitSlop={10}
             accessibilityRole="button"
@@ -115,6 +119,23 @@ export function QuickInputBar({ onSuccess }: QuickInputBarProps) {
           </Pressable>
         ) : null}
       </View>
+
+      {!text.trim() ? (
+        <View style={styles.suggestionsRow}>
+          {QUICK_INPUT_SUGGESTIONS.map((sample) => (
+            <Pressable
+              key={sample}
+              onPress={() => void handleTextChange(sample)}
+              disabled={false}
+              accessibilityRole="button"
+              accessibilityLabel={`Contoh input ${sample}`}
+              style={({ pressed }) => [styles.suggestionChip, pressed && styles.pressed]}
+            >
+              <Text style={styles.suggestionText}>{sample}</Text>
+            </Pressable>
+          ))}
+        </View>
+      ) : null}
 
       {error ? <Text style={styles.error}>{error}</Text> : null}
 
@@ -182,20 +203,32 @@ const useStyles = createThemedStyles(({ colors }) => StyleSheet.create({
   container: {
     marginBottom: Space.lg,
   },
-  inputRow: {
+  inputBox: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: Space.sm,
-    minHeight: 48,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.lineStrong,
+    minHeight: 50,
+    paddingHorizontal: Space.md,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.lineStrong,
+    borderRadius: Radius.block,
+  },
+  inputIcon: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: colors.surfaceAlt,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
   },
   input: {
     flex: 1,
     minHeight: 48,
     paddingVertical: Space.sm,
     fontFamily: Fonts.regular,
-    fontSize: 15,
+    fontSize: 14,
     color: colors.ink,
   },
   clear: {
@@ -203,6 +236,26 @@ const useStyles = createThemedStyles(({ colors }) => StyleSheet.create({
     height: 44,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  suggestionsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: Space.xs + 2,
+    marginTop: Space.sm,
+  },
+  suggestionChip: {
+    paddingHorizontal: Space.sm + 2,
+    paddingVertical: 5,
+    borderRadius: Radius.pill,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: colors.surfaceAlt,
+  },
+  suggestionText: {
+    fontFamily: Fonts.medium,
+    fontSize: 11,
+    lineHeight: 15,
+    color: colors.inkSoft,
   },
   error: {
     marginTop: Space.sm,
@@ -215,12 +268,12 @@ const useStyles = createThemedStyles(({ colors }) => StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: Space.md,
-    marginTop: Space.md,
+    marginTop: Space.sm + 2,
     paddingVertical: Space.sm,
     paddingHorizontal: Space.md,
     backgroundColor: colors.surface,
     borderWidth: 1,
-    borderColor: colors.line,
+    borderColor: colors.lineStrong,
     borderRadius: Radius.block,
   },
   previewInfo: {

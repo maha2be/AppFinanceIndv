@@ -443,7 +443,9 @@ function createHarness({ componentPath, modules, props = {}, mountProps, moduleF
       ActivityIndicator: 'ActivityIndicator',
       Animated: { View: 'Animated.View', Value: class { constructor(value) { this.value = value; } } },
       AppState: appState.module,
+      Image: 'Image',
       Pressable: 'Pressable',
+      ScrollView: 'ScrollView',
       StyleSheet: {
         create: (styles) => styles,
         absoluteFill: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0 },
@@ -451,6 +453,7 @@ function createHarness({ componentPath, modules, props = {}, mountProps, moduleF
       Switch: 'Switch',
       Text: 'Text',
       View: 'View',
+      useWindowDimensions: () => ({ width: 390, height: 844, scale: 1, fontScale: 1 }),
     },
     'expo-router': {
       router: { back() {}, replace() {}, push() {} },
@@ -568,7 +571,11 @@ function createHarness({ componentPath, modules, props = {}, mountProps, moduleF
   };
 
   const defaultCardComponent = {
-    Card: (props) => host.h('Card', props),
+    Card: (props) => host.h('Card', props, props.children),
+  };
+
+  const defaultProgressComponent = {
+    Progress: (props) => host.h('Progress', props, props.children),
   };
 
   const mergedFallbacks = [
@@ -581,6 +588,7 @@ function createHarness({ componentPath, modules, props = {}, mountProps, moduleF
     [/^(?:\.\.\/)+utils\/budgets$/, defaultBudgetsUtils],
     [/^(?:\.\.\/)+components\/reports\/CashFlowStatementCard$/, defaultCashFlowCard],
     [/^(?:\.\.\/)+components\/ui\/Card$/, defaultCardComponent],
+    [/^(?:\.\.\/)+components\/ui\/Progress$/, defaultProgressComponent],
   ];
 
   const Component = loadComponent(
