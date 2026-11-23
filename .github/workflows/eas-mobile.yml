@@ -64,7 +64,7 @@ jobs:
             NOTE="${GITHUB_SHA::7} via GitHub Actions"
           fi
           EXPO_PUBLIC_API_URL="https://api-finindv.nikahbos.web.id" \
-            eas update --branch "${{ inputs.profile }}" --message "$NOTE" --non-interactive
+            eas update --branch "${{ inputs.profile }}" --environment "${{ inputs.profile }}" --message "$NOTE" --non-interactive
 
       - name: Trigger EAS Cloud Build (expo.dev)
         if: ${{ inputs.mode == 'build' }}
