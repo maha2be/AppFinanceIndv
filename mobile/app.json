@@ -1,8 +1,8 @@
 {
   "expo": {
-    "name": "FinanceApp",
+    "name": "APundi",
     "slug": "finance-app",
-    "version": "1.1.0",
+    "version": "1.2.0",
     "orientation": "portrait",
     "userInterfaceStyle": "automatic",
     "scheme": "financeapp",
@@ -28,7 +28,7 @@
       [
         "expo-local-authentication",
         {
-          "faceIDPermission": "Gunakan Face ID untuk membuka kunci FinanceApp."
+          "faceIDPermission": "Gunakan Face ID untuk membuka kunci APundi."
         }
       ],
       "expo-splash-screen",
@@ -37,8 +37,8 @@
       [
         "expo-image-picker",
         {
-          "photosPermission": "Izinkan FinanceApp mengakses galeri untuk memilih foto profil.",
-          "cameraPermission": "Izinkan FinanceApp menggunakan kamera untuk mengambil foto profil.",
+          "photosPermission": "Izinkan APundi mengakses galeri untuk memilih foto profil.",
+          "cameraPermission": "Izinkan APundi menggunakan kamera untuk mengambil foto profil.",
           "microphonePermission": false
         }
       ],

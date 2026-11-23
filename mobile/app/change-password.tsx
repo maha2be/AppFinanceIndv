@@ -129,7 +129,7 @@ export default function ChangePasswordScreen() {
             <Text style={styles.noticeTitle}>Managed by Google</Text>
           </View>
           <Text style={styles.noticeBody}>
-            This account signs in with Google only and does not have a separate Bot04 password.
+            This account signs in with Google only and does not have a separate APundi password.
             Google manages your password and sign-in security in your Google Account settings.
           </Text>
           <Button

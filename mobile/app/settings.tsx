@@ -113,7 +113,7 @@ export default function SettingsScreen() {
       if (!mounted.current || !focused.current) return;
       Alert.alert(
         'Kode tautan Telegram',
-        `Kirim perintah berikut ke Bot04:\n\n/link ${code}\n\nKode berlaku ${expires_in_minutes} menit dan hanya bisa dipakai sekali.`
+        `Kirim perintah berikut ke bot Telegram APundi:\n\n/link ${code}\n\nKode berlaku ${expires_in_minutes} menit dan hanya bisa dipakai sekali.`
       );
     } catch (err) {
       if (mounted.current && focused.current) {
@@ -262,7 +262,7 @@ export default function SettingsScreen() {
               ? profileStatus
               : user?.telegram_linked
               ? 'Connected. Request a new code to switch Telegram accounts.'
-              : 'Not linked. Request a code, then send /link <code> to Bot04.'}
+              : 'Not linked. Request a code, then send /link <code> to APundi Telegram bot.'}
             onPress={handleLinkTelegram}
             disabled={profileActionsDisabled}
             busy={linking}
@@ -320,7 +320,7 @@ export default function SettingsScreen() {
               if (next && status === 'denied') {
                 Alert.alert(
                   'Izin notifikasi ditolak',
-                  'Aktifkan izin notifikasi untuk FinanceApp / Expo Go di pengaturan perangkat.'
+                  'Aktifkan izin notifikasi untuk APundi / Expo Go di pengaturan perangkat.'
                 );
               }
             }}
@@ -354,7 +354,7 @@ export default function SettingsScreen() {
           />
           <DetailRow label="Mata uang" value={user?.currency || (profileLoading ? 'Loading...' : 'Not available')} stacked={stackDetails} styles={styles} />
           <DetailRow label="Zona waktu" value={user?.timezone || (profileLoading ? 'Loading...' : 'Not available')} stacked={stackDetails} styles={styles} />
-          <DetailRow label="Versi" value="1.1.0" stacked={stackDetails} styles={styles} last />
+          <DetailRow label="Versi" value="1.2.0" stacked={stackDetails} styles={styles} last />
         </View>
 
         <View style={styles.dangerArea}>

@@ -9,6 +9,8 @@ interface InputProps extends TextInputProps {
   hint?: string;
   /** Fixed prefix inside the field, e.g. "Rp". */
   leading?: string;
+  /** Optional control rendered on the right edge inside the field (e.g. password toggle). */
+  trailing?: React.ReactNode;
   /** Text style override for the field itself (e.g. large amounts). */
   fieldStyle?: TextInputProps['style'];
 }
@@ -21,6 +23,7 @@ export function Input({
   error,
   hint,
   leading,
+  trailing,
   fieldStyle,
   style,
   onFocus,
@@ -60,6 +63,7 @@ export function Input({
           allowFontScaling
           {...props}
         />
+        {trailing}
       </View>
 
       {error ? (

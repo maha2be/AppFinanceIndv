@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { router } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
 import { Space } from '../../utils/theme';
 import { createThemedStyles, useTheme } from '../../services/theme';
 import { Input } from '../../components/ui/Input';
@@ -12,10 +13,12 @@ import { GoogleAuthAction } from '../../components/auth/GoogleAuthAction';
 export default function LoginScreen() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [googleBusy, setGoogleBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const theme = useTheme();
+  const { colors } = theme;
   const styles = useStyles(theme);
 
   const handleLogin = async () => {
@@ -39,7 +42,7 @@ export default function LoginScreen() {
   return (
     <Screen contentStyle={styles.scroll} keyboardBehavior="padding">
       <View style={styles.brand}>
-        <Text style={styles.wordmark}>Bot04</Text>
+        <Text style={styles.wordmark}>APundi</Text>
         <View style={styles.brandRule} />
         <Text style={styles.tagline}>Buku kas pribadi</Text>
       </View>
@@ -70,11 +73,28 @@ export default function LoginScreen() {
           placeholder="Password kamu"
           value={password}
           onChangeText={setPassword}
-          secureTextEntry
+          secureTextEntry={!showPassword}
           autoComplete="password"
           textContentType="password"
           returnKeyType="done"
           onSubmitEditing={handleLogin}
+          trailing={
+            <Pressable
+              onPress={() => setShowPassword((prev) => !prev)}
+              disabled={false}
+              hitSlop={8}
+              style={styles.eyeTap}
+              accessibilityRole="button"
+              accessibilityLabel={showPassword ? 'Sembunyikan password' : 'Tampilkan password'}
+              accessibilityState={{ selected: showPassword }}
+            >
+              <Ionicons
+                name={showPassword ? 'eye-off-outline' : 'eye-outline'}
+                size={19}
+                color={colors.inkSoft}
+              />
+            </Pressable>
+          }
         />
 
         <View style={styles.forgotRow}>
@@ -162,6 +182,12 @@ const useStyles = createThemedStyles(({ colors, type }) => StyleSheet.create({
     alignItems: 'flex-end',
     marginTop: -Space.sm,
     marginBottom: Space.md,
+  },
+  eyeTap: {
+    width: 40,
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   footer: {
     flexDirection: 'row',

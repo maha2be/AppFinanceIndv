@@ -172,7 +172,7 @@ export default function ForgotPasswordScreen() {
   return (
     <Screen contentStyle={styles.scroll} bottomInset keyboardBehavior="padding">
       <View style={styles.brand}>
-        <Text style={styles.wordmark}>Bot04</Text>
+        <Text style={styles.wordmark}>APundi</Text>
         <View style={styles.brandRule} />
         <Text style={styles.tagline}>Account recovery</Text>
       </View>

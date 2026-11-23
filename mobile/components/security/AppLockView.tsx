@@ -402,7 +402,7 @@ export function AppLockView({ onSignOut }: AppLockViewProps) {
           contentStyle={styles.centerContent}
         >
           <View style={styles.brand}>
-            <Text style={styles.wordmark}>Bot04</Text>
+            <Text style={styles.wordmark}>APundi</Text>
             <View style={styles.brandRule} />
             <Text style={styles.tagline}>Kunci aplikasi</Text>
           </View>
@@ -433,7 +433,7 @@ export function AppLockView({ onSignOut }: AppLockViewProps) {
             <View style={styles.iconCircle}>
               <Ionicons name="lock-closed-outline" size={20} color={colors.inkSoft} />
             </View>
-            <Text style={styles.wordmark}>Bot04</Text>
+            <Text style={styles.wordmark}>APundi</Text>
             <View style={styles.brandRule} />
             <Text style={styles.tagline}>Buku kas terlindungi</Text>
           </View>
@@ -461,7 +461,7 @@ export function AppLockView({ onSignOut }: AppLockViewProps) {
           <View style={styles.iconCircle}>
             <Ionicons name="lock-closed-outline" size={20} color={colors.inkSoft} />
           </View>
-          <Text style={styles.wordmark}>Bot04</Text>
+          <Text style={styles.wordmark}>APundi</Text>
           <View style={styles.brandRule} />
           <Text style={styles.tagline}>Buku kas terkunci</Text>
         </View>

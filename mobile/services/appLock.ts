@@ -295,7 +295,7 @@ async function biometricProof(ticket: number): Promise<boolean> {
   try {
     const native = require('expo-local-authentication') as typeof import('expo-local-authentication');
     const result = await native.authenticateAsync({
-      promptMessage: 'Buka kunci FinanceApp', cancelLabel: 'Gunakan PIN',
+      promptMessage: 'Buka kunci APundi', cancelLabel: 'Gunakan PIN',
       fallbackLabel: '', disableDeviceFallback: true, biometricsSecurityLevel: 'strong',
     });
     active(ticket);
