@@ -77,6 +77,14 @@ export const authApi = {
     return res.data;
   },
 
+  async verifyResetCode(params: {
+    request_id: string;
+    code: string;
+  }): Promise<ResetPasswordResponse> {
+    const res = await api.post<ResetPasswordResponse>('/api/auth/verify-reset-code', params);
+    return res.data;
+  },
+
   async resetPassword(params: {
     request_id: string;
     code: string;

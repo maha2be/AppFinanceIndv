@@ -17,6 +17,7 @@ from finance_core.db.account_security import (
     get_reset_request,
     lock_user,
     replace_password,
+    verify_reset_request,
 )
 from finance_core.db.connection import open_database, transaction
 from finance_core.db.users import AppUser, get_user_by_email
@@ -43,13 +44,26 @@ from ..models.schemas import (
     MessageResponse,
     ResetPasswordRequest,
     TokenResponse,
+    VerifyResetCodeRequest,
 )
 from .auth import _build_token_response
 
 router = APIRouter(prefix="/api/auth", tags=["Account security"])
 logger = logging.getLogger(__name__)
-RESET_MESSAGE = "If this email has a password account, a reset code will be sent."
-INVALID_CODE = "Reset code is invalid or expired. Request a new code."
+RESET_MESSAGE = "Kode OTP 6 digit telah dikirim ke email Anda."
+INVALID_CODE = "Kode OTP salah atau sudah kedaluwarsa. Silakan minta kode baru."
+VERIFY_FAILED_MESSAGES = {
+    "expired": ("Kode OTP sudah kedaluwarsa. Silakan minta kode baru.", "expired_reset_code"),
+    "too_many_attempts": (
+        "Terlalu banyak percobaan salah. Silakan minta kode baru.",
+        "too_many_attempts",
+    ),
+    "invalid_code": (
+        "Kode OTP salah. Periksa kembali kode di email Anda.",
+        "invalid_reset_code",
+    ),
+    "invalid": (INVALID_CODE, "invalid_reset_code"),
+}
 
 
 def _throttle(limiter: SlidingWindowLimiter, key: str) -> None:
@@ -157,32 +171,88 @@ def forgot_password(
     background_tasks: BackgroundTasks,
     db: sqlite3.Connection = Depends(get_db),
 ) -> ForgotPasswordResponse:
-    """Return the same response shape for every email, without disclosing codes."""
+    """Validate account eligibility and dispatch a 6-digit recovery OTP."""
 
     _throttle(forgot_password_limiter, f"forgot:{client_ip(request)}")
     settings = get_settings()
     if not smtp_is_configured(settings):
         raise ApiError(
             status_code=503,
-            detail="Password recovery email is not configured. Try again later.",
+            detail="Layanan email pemulihan sedang tidak tersedia. Coba lagi nanti.",
             error_code="recovery_unavailable",
         )
     email = str(payload.email).strip().lower()
     email_key = hmac.new(settings.secret_key.encode(), email.encode(), hashlib.sha256).hexdigest()
     _throttle(forgot_password_email_limiter, f"forgot-email:{email_key}")
+    user = get_user_by_email(db, email)
+    if user is None:
+        raise ApiError(
+            status_code=404,
+            detail="Email tidak terdaftar.",
+            error_code="email_not_found",
+        )
+    if not user.has_password:
+        raise ApiError(
+            status_code=409,
+            detail="Akun ini masuk menggunakan Google. Silakan masuk dengan Google.",
+            error_code="google_managed_account",
+        )
     request_id = secrets.token_urlsafe(32)
     code = f"{secrets.randbelow(1_000_000):06d}"
-    user = get_user_by_email(db, email)
-    if user is not None and user.has_password:
-        with transaction(db):
-            locked = lock_user(db, user.id)
-            if locked is not None and locked.has_password:
-                now = int(time.time())
-                create_reset_request(
-                    db, locked, request_id, _code_digest(request_id, code, settings), now + 600
-                )
-                background_tasks.add_task(_deliver_reset, email, code, request_id, settings)
+    with transaction(db):
+        locked = lock_user(db, user.id)
+        if locked is None:
+            raise ApiError(
+                status_code=404,
+                detail="Email tidak terdaftar.",
+                error_code="email_not_found",
+            )
+        if not locked.has_password:
+            raise ApiError(
+                status_code=409,
+                detail="Akun ini masuk menggunakan Google. Silakan masuk dengan Google.",
+                error_code="google_managed_account",
+            )
+        now = int(time.time())
+        create_reset_request(
+            db, locked, request_id, _code_digest(request_id, code, settings), now + 600
+        )
+        background_tasks.add_task(_deliver_reset, email, code, request_id, settings)
     return ForgotPasswordResponse(message=RESET_MESSAGE, request_id=request_id)
+
+
+@router.post("/verify-reset-code", response_model=MessageResponse)
+def verify_reset_code(
+    payload: VerifyResetCodeRequest,
+    request: Request,
+    db: sqlite3.Connection = Depends(get_db),
+) -> MessageResponse:
+    """Validate a 6-digit recovery OTP before showing the new-password form."""
+
+    _throttle(reset_password_limiter, f"reset:{client_ip(request)}")
+    settings = get_settings()
+    row = get_reset_request(db, payload.request_id)
+    if row is None:
+        raise ApiError(
+            status_code=400,
+            detail=INVALID_CODE,
+            error_code="invalid_reset_code",
+        )
+    digest = _code_digest(payload.request_id, payload.code, settings)
+    with transaction(db):
+        accepted, reason = verify_reset_request(
+            db, payload.request_id, digest, int(time.time())
+        )
+    if not accepted:
+        detail, error_code = VERIFY_FAILED_MESSAGES.get(
+            reason, (INVALID_CODE, "invalid_reset_code")
+        )
+        raise ApiError(
+            status_code=400,
+            detail=detail,
+            error_code=error_code,
+        )
+    return MessageResponse(message="Kode OTP terverifikasi. Silakan buat kata sandi baru.")
 
 
 @router.post("/reset-password", response_model=MessageResponse)
@@ -226,7 +296,9 @@ def reset_password(
             detail=INVALID_CODE,
             error_code="invalid_reset_code",
         )
-    return MessageResponse(message="Password reset. Sign in with your new password.")
+    return MessageResponse(
+        message="Kata sandi berhasil diperbarui. Silakan masuk dengan kata sandi baru."
+    )
 
 
 @router.delete("/account", status_code=204)

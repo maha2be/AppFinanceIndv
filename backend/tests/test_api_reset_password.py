@@ -178,3 +178,62 @@ def test_reset_password_rejects_new_password_over_72_bytes(client, monkeypatch):
     request_id, code, _ = request_password_reset(client, monkeypatch)
 
     assert _reset(client, request_id, code, new_password="a" * 73).status_code == 422
+
+
+# --- OTP pre-verification --------------------------------------------------
+
+
+def test_verify_reset_code_succeeds_without_consuming_request(client, monkeypatch):
+    register(client)
+    request_id, code, _ = request_password_reset(client, monkeypatch)
+
+    response = client.post(
+        "/api/auth/verify-reset-code",
+        json={"request_id": request_id, "code": code},
+    )
+
+    assert response.status_code == 200
+    assert fetch_reset_requests(request_id)[0]["attempts"] == 0
+    # The user can now submit the new password once the OTP step advances.
+    assert _reset(client, request_id, code, new_password="verified123").status_code == 200
+
+
+def test_verify_reset_code_rejects_wrong_code_and_tracks_attempts(client, monkeypatch):
+    register(client)
+    request_id, code, _ = request_password_reset(client, monkeypatch)
+
+    response = client.post(
+        "/api/auth/verify-reset-code",
+        json={"request_id": request_id, "code": _wrong_code(code)},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["error_code"] == "invalid_reset_code"
+    assert fetch_reset_requests(request_id)[0]["attempts"] == 1
+
+
+def test_verify_reset_code_rejects_expired_and_exhausted_requests(client, monkeypatch):
+    register(client)
+    request_id, code, _ = request_password_reset(client, monkeypatch)
+    set_reset_expiry(request_id, 0)
+
+    expired = client.post(
+        "/api/auth/verify-reset-code",
+        json={"request_id": request_id, "code": code},
+    )
+    assert expired.status_code == 400
+    assert expired.json()["error_code"] == "expired_reset_code"
+
+    fresh_id, fresh_code, _ = request_password_reset(client, monkeypatch)
+    wrong = _wrong_code(fresh_code)
+    for _ in range(5):
+        client.post(
+            "/api/auth/verify-reset-code",
+            json={"request_id": fresh_id, "code": wrong},
+        )
+    locked = client.post(
+        "/api/auth/verify-reset-code",
+        json={"request_id": fresh_id, "code": fresh_code},
+    )
+    assert locked.status_code == 400
+    assert locked.json()["error_code"] == "too_many_attempts"

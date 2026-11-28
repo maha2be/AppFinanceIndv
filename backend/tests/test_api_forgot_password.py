@@ -2,13 +2,12 @@
 
 Contract:
 
-- ``{email}`` -> ``{message, request_id, expires_in: 600}``
-- identical shape for an existing password user, an unknown email, and a
-  Google-only account
-- only an account with a password triggers an e-mail
+- registered password user ``{email}`` -> ``{message, request_id, expires_in: 600}``
+- unregistered email -> ``404`` (``email_not_found``) without sending email
+- Google-only account -> ``409`` (``google_managed_account``) without sending email
 - the code is delivered by ``send_password_reset_email`` and never returned
 - missing ``SMTP_HOST`` or ``SMTP_FROM`` is ``503`` for every email
-- a delivery failure invalidates the request and still answers generically
+- a delivery failure invalidates the request without leaking internals
 - a second request invalidates the first
 """
 
@@ -70,40 +69,30 @@ def test_existing_password_user_gets_request_id_and_sends_email(client, monkeypa
     assert rows[0]["user_id"] == tokens["user"]["id"]
 
 
-def test_unknown_email_returns_same_shape_without_storing_a_request(client, monkeypatch):
+def test_unknown_email_returns_404_without_storing_a_request(client, monkeypatch):
     recorder = capture_reset_email(monkeypatch)
 
     response = _forgot(client, "ghost@example.com")
 
-    assert response.status_code == 200
+    assert response.status_code == 404
     body = response.json()
-    assert set(body) == GENERIC_KEYS
-    assert body["expires_in"] == 600
+    assert body["detail"] == "Email tidak terdaftar."
+    assert body["error_code"] == "email_not_found"
     assert recorder.calls == []
-    assert fetch_reset_requests(body["request_id"]) == []
     assert reset_request_count() == 0
 
 
-def test_google_only_account_gets_same_shape_without_sending_email(client, monkeypatch):
+def test_google_only_account_returns_409_without_sending_email(client, monkeypatch):
     create_google_only_user(google_sub="sub-forgot", email="google@example.com")
     recorder = capture_reset_email(monkeypatch)
 
     response = _forgot(client, "google@example.com")
 
-    assert response.status_code == 200
-    assert set(response.json()) == GENERIC_KEYS
+    assert response.status_code == 409
+    body = response.json()
+    assert body["error_code"] == "google_managed_account"
     assert recorder.calls == []
     assert reset_request_count() == 0
-
-
-def test_message_is_identical_for_known_and_unknown_email(client, monkeypatch):
-    register(client)
-    capture_reset_email(monkeypatch)
-
-    known = _forgot(client, "user@example.com").json()
-    unknown = _forgot(client, "ghost@example.com").json()
-
-    assert known["message"] == unknown["message"]
 
 
 # --- Code secrecy ----------------------------------------------------------

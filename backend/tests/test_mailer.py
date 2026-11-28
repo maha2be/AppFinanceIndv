@@ -148,8 +148,8 @@ def test_reset_email_includes_html_and_plain_text_alternatives(smtp):
     html = message.get_body(preferencelist=("html",)).get_content()
     for body in (plain, html):
         assert "012345" in body
-        assert "10 minutes" in body
-    assert message["Subject"] == "Finance App password reset"
+        assert "10 menit" in body
+    assert message["Subject"] == "Kode Reset Kata Sandi APundi"
     assert [part.get_content_type() for part in message.iter_parts()] == [
         "text/plain", "text/html"
     ]

@@ -62,7 +62,7 @@ def test_forgot_password_ip_limiter_blocks_across_emails(client, monkeypatch):
             "/api/auth/forgot-password",
             json={"email": f"ghost{index}@example.com"},
         )
-        assert response.status_code == 200
+        assert response.status_code == 404
 
     blocked = client.post(
         "/api/auth/forgot-password",

@@ -55,24 +55,54 @@ def get_reset_request(connection: Any, request_id: str) -> Any:
     ).fetchone()
 
 
-def consume_reset_request(
-    connection: Any, request_id: str, code_hash: str, password_hash: str | None, now: int
-) -> bool:
-    """Consume atomically, persisting wrong-guess budgets even on rejection."""
+def _validate_reset_row(
+    connection: Any, request_id: str, now: int
+) -> tuple[AppUser | None, Any | None, str]:
+    """Lock the user row and validate recovery request eligibility."""
 
     initial = get_reset_request(connection, request_id)
     if initial is None:
-        return False
+        return None, None, "invalid"
     user = lock_user(connection, initial["user_id"])
     row = get_reset_request(connection, request_id)
     if (
         user is None
         or row is None
         or not user.has_password
-        or row["expires_at"] <= now
-        or row["attempts"] >= 5
         or row["token_version"] != user.token_version
     ):
+        return None, None, "invalid"
+    if row["expires_at"] <= now:
+        return user, row, "expired"
+    if row["attempts"] >= 5:
+        return user, row, "too_many_attempts"
+    return user, row, "ok"
+
+
+def verify_reset_request(
+    connection: Any, request_id: str, code_hash: str, now: int
+) -> tuple[bool, str]:
+    """Verify a 6-digit OTP without consuming it; wrong guesses increment attempts."""
+
+    user, row, status = _validate_reset_row(connection, request_id, now)
+    if status != "ok" or user is None or row is None:
+        return False, status
+    if not hmac.compare_digest(row["code_hash"], code_hash):
+        connection.execute(
+            "UPDATE password_reset_requests SET attempts = attempts + 1 WHERE request_id = ?",
+            (request_id,),
+        )
+        return False, "invalid_code"
+    return True, "ok"
+
+
+def consume_reset_request(
+    connection: Any, request_id: str, code_hash: str, password_hash: str | None, now: int
+) -> bool:
+    """Consume atomically, persisting wrong-guess budgets even on rejection."""
+
+    user, row, status = _validate_reset_row(connection, request_id, now)
+    if status != "ok" or user is None or row is None:
         return False
     connection.execute(
         "UPDATE password_reset_requests SET attempts = attempts + 1 WHERE request_id = ?",

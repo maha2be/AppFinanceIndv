@@ -22,10 +22,10 @@ def test_leading_zero_code_and_security_guidance_survive_both_formats():
 
     for body in (plain, html):
         assert "012345" in body
-        assert "10 minutes" in body
-        assert "share" in body.lower()
-        assert "ignore" in body.lower()
-        assert "app" in body.lower()
+        assert "10 menit" in body
+        assert "bagikan" in body.lower()
+        assert "abaikan" in body.lower()
+        assert "apundi" in body.lower()
     assert "<html" not in plain.lower()
 
 
@@ -34,7 +34,7 @@ def test_html_uses_accessible_email_layout_without_external_resources():
     parser = EmailParser()
     parser.feed(html)
 
-    assert any(tag == "html" and attrs.get("lang") == "en"
+    assert any(tag == "html" and attrs.get("lang") == "id"
                for tag, attrs in parser.elements)
     assert any(tag == "h1" for tag, _ in parser.elements)
     assert any(tag == "meta" and attrs.get("name") == "viewport"

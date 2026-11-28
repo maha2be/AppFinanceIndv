@@ -30,7 +30,7 @@ def send_password_reset_email(email: str, code: str, settings: Settings) -> None
     if not smtp_is_configured(settings):
         raise RuntimeError("Password recovery email is not configured.")
     message = EmailMessage()
-    message["Subject"] = "Finance App password reset"
+    message["Subject"] = "Kode Reset Kata Sandi APundi"
     message["From"] = settings.smtp_from
     message["To"] = email
     plain_text, html = render_password_reset_email(code)
