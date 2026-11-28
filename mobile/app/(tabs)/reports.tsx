@@ -1,10 +1,10 @@
-import React, { useState, useCallback, useEffect, useRef } from 'react';
+import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { router, useFocusEffect } from 'expo-router';
+import { router } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { Fonts, Radius, Space } from '../../utils/theme';
 import { createThemedStyles, useTheme } from '../../services/theme';
-import { BudgetOverview, CashFlowReport, PeriodReport, Transaction } from '../../types';
+import { REPORT_PERIOD_ITEMS, useReportsData } from '../../hooks/useReportsData';
 import { ReportSummaryCard } from '../../components/ReportSummaryCard';
 import { FinancialStabilityCharts } from '../../components/reports/FinancialStabilityCharts';
 import { CashFlowStatementCard } from '../../components/reports/CashFlowStatementCard';
@@ -20,120 +20,31 @@ import { Card } from '../../components/ui/Card';
 import { Skeleton, SkeletonRows } from '../../components/ui/Skeleton';
 import { FadeIn } from '../../components/ui/FadeIn';
 import { TutorialTarget } from '../../components/tutorial/TutorialTarget';
-import { reportApi } from '../../services/reports';
-import { budgetApi } from '../../services/budgets';
-import { transactionApi } from '../../services/transactions';
-import { CACHE_KEYS, fetchWithCache, getCachedEntry } from '../../services/queryCache';
-import { describeApiError } from '../../services/auth';
 import { formatRupiah } from '../../utils/formatRupiah';
 import { budgetStatusLabel, clampedBudgetPercent } from '../../utils/budgets';
 
-type Period = 'daily' | 'weekly' | 'monthly';
-
-const PERIOD_ITEMS = [
-  { key: 'daily' as const, label: 'Hari ini' },
-  { key: 'weekly' as const, label: 'Minggu ini' },
-  { key: 'monthly' as const, label: 'Bulan ini' },
-];
-
 export default function ReportsScreen() {
-  const [period, setPeriod] = useState<Period>('monthly');
-  const [report, setReport] = useState<PeriodReport | null>(null);
-  const [cashFlow, setCashFlow] = useState<CashFlowReport | null>(null);
-  const [budgetOverview, setBudgetOverview] = useState<BudgetOverview | null>(null);
-  const [transactions, setTransactions] = useState<Transaction[]>([]);
-  const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const mountedRef = useRef(true);
-  const requestSeqRef = useRef(0);
+  const {
+    period,
+    setPeriod,
+    report,
+    cashFlow,
+    budgetOverview,
+    transactions,
+    refreshing,
+    error,
+    fetchReport,
+    onRefresh,
+  } = useReportsData();
   const theme = useTheme();
   const { colors } = theme;
   const styles = useStyles(theme);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  const fetchReport = useCallback(async (force: boolean = true) => {
-    const warmReport = getCachedEntry<PeriodReport>(CACHE_KEYS.reportsPeriod(period));
-    if (warmReport && mountedRef.current) {
-      setReport(warmReport.data);
-    }
-    const seq = ++requestSeqRef.current;
-    try {
-      const reportFetcher =
-        period === 'daily'
-          ? () => reportApi.getDailyReport()
-          : period === 'weekly'
-            ? () => reportApi.getWeeklyReport()
-            : () => reportApi.getMonthlyReport();
-      const reportData = await fetchWithCache(
-        CACHE_KEYS.reportsPeriod(period),
-        reportFetcher,
-        { force }
-      );
-      if (!mountedRef.current || seq !== requestSeqRef.current) {
-        return;
-      }
-      setReport(reportData);
-
-      const [txs, cfResult, budgetResult] = await Promise.all([
-        fetchWithCache(
-          CACHE_KEYS.reportsRecent(period),
-          () =>
-            transactionApi.getTransactions({
-              start_date: reportData.start_date,
-              end_date: reportData.end_date,
-              limit: 10,
-            }),
-          { force }
-        ),
-        fetchWithCache(
-          CACHE_KEYS.cashFlow(period),
-          () => reportApi.getCashFlowReport({ period }),
-          { force }
-        ).catch(() => null),
-        fetchWithCache(
-          CACHE_KEYS.budgetsOverview(),
-          () => budgetApi.getOverview(),
-          { force }
-        ).catch(() => null),
-      ]);
-      if (!mountedRef.current || seq !== requestSeqRef.current) {
-        return;
-      }
-      setTransactions(txs);
-      setCashFlow(cfResult);
-      setBudgetOverview(budgetResult);
-      setError(null);
-    } catch (err) {
-      if (!mountedRef.current || seq !== requestSeqRef.current) {
-        return;
-      }
-      setError(describeApiError(err, 'Gagal memuat laporan.'));
-    }
-  }, [period]);
-
-  useFocusEffect(
-    useCallback(() => {
-      fetchReport(true);
-    }, [fetchReport])
-  );
-
-  const onRefresh = async () => {
-    setRefreshing(true);
-    await fetchReport(true);
-    setRefreshing(false);
-  };
 
   return (
     <Screen tutorialScrollId="reports" refreshing={refreshing} onRefresh={onRefresh}>
       <FadeIn>
         <Text style={styles.title}>Laporan</Text>
-        <Segmented items={PERIOD_ITEMS} value={period} onChange={setPeriod} label="Periode laporan" />
+        <Segmented items={REPORT_PERIOD_ITEMS} value={period} onChange={setPeriod} label="Periode laporan" />
       </FadeIn>
 
       {error ? <ErrorState message={error} onRetry={fetchReport} /> : null}

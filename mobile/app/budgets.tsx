@@ -1,180 +1,62 @@
-import { AppAlert as Alert } from '../services/appAlert';
-import React, { useCallback, useRef, useState } from 'react';
+import React from 'react';
 import {
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
-import { router, useFocusEffect } from 'expo-router';
+import { router } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { Fonts, Radius, Space } from '../utils/theme';
 import { createThemedStyles, useTheme } from '../services/theme';
-import { BudgetOverview, BudgetProgress, Category } from '../types';
-import { budgetApi } from '../services/budgets';
-import { categoryApi } from '../services/categories';
-import { describeApiError } from '../services/auth';
+import { useBudgetsData } from '../hooks/useBudgetsData';
+import { BudgetProgress } from '../types';
 import { formatRupiah } from '../utils/formatRupiah';
 import {
   budgetStatusLabel,
   clampedBudgetPercent,
   formatMonthYearIndo,
-  shiftMonth,
 } from '../utils/budgets';
-import { parseOptionalAmountInput } from '../utils/shoppingLists';
 import { Screen } from '../components/ui/Screen';
 import { Card } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
-import { Chip } from '../components/ui/Chip';
-import { Input } from '../components/ui/Input';
 import { Progress } from '../components/ui/Progress';
-import { Sheet } from '../components/ui/Sheet';
 import { EmptyState } from '../components/ui/EmptyState';
 import { ErrorState } from '../components/ui/ErrorState';
 import { SkeletonRows } from '../components/ui/Skeleton';
 import { FadeIn } from '../components/ui/FadeIn';
-
-const THRESHOLD_OPTIONS = [75, 80, 90] as const;
+import { BudgetFormSheet } from '../components/budgets/BudgetFormSheet';
 
 export default function BudgetsScreen() {
-  const now = new Date();
-  const [period, setPeriod] = useState(() => ({
-    year: now.getFullYear(),
-    month: now.getMonth() + 1,
-  }));
-  const [overview, setOverview] = useState<BudgetOverview | null>(null);
-  const [categories, setCategories] = useState<Category[]>([]);
-  const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const {
+    period,
+    overview,
+    categories,
+    refreshing,
+    error,
+    sheetOpen,
+    editingId,
+    selectedCategoryId,
+    amountInput,
+    threshold,
+    formError,
+    saving,
+    setAmountInput,
+    setThreshold,
+    loadData,
+    onRefresh,
+    shiftPeriod,
+    openCreateSheet,
+    openEditProgress,
+    closeSheet,
+    selectTargetCategory,
+    handleSave,
+    handleDelete,
+  } = useBudgetsData();
 
-  // Sheet state
-  const [sheetOpen, setSheetOpen] = useState(false);
-  const [editingId, setEditingId] = useState<number | null>(null);
-  const [selectedCategoryId, setSelectedCategoryId] = useState<number | null>(null);
-  const [amountInput, setAmountInput] = useState('');
-  const [threshold, setThreshold] = useState<number>(80);
-  const [formError, setFormError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-
-  const busyRef = useRef(false);
   const theme = useTheme();
   const { colors } = theme;
   const styles = useStyles(theme);
-
-  const loadData = useCallback(async () => {
-    try {
-      const [overviewRes, catsRes] = await Promise.all([
-        budgetApi.getOverview({ year: period.year, month: period.month }),
-        categoryApi.getCategories('expense'),
-      ]);
-      setOverview(overviewRes);
-      setCategories(catsRes);
-      setError(null);
-    } catch (err) {
-      setError(describeApiError(err, 'Gagal memuat anggaran pribadi.'));
-    }
-  }, [period.month, period.year]);
-
-  useFocusEffect(
-    useCallback(() => {
-      void loadData();
-    }, [loadData])
-  );
-
-  const onRefresh = async () => {
-    setRefreshing(true);
-    await loadData();
-    setRefreshing(false);
-  };
-
-  const openCreateSheet = (presetCategoryId: number | null = null) => {
-    if (busyRef.current) return;
-    const existing =
-      presetCategoryId === null
-        ? overview?.overall_budget ?? null
-        : overview?.category_budgets.find((b) => b.category_id === presetCategoryId) ?? null;
-    setEditingId(existing?.id ?? null);
-    setSelectedCategoryId(presetCategoryId);
-    setAmountInput(existing ? String(existing.amount) : '');
-    setThreshold(existing?.alert_threshold ?? 80);
-    setFormError(null);
-    setSheetOpen(true);
-  };
-
-  const openEditProgress = (item: BudgetProgress) => {
-    if (busyRef.current) return;
-    setEditingId(item.id);
-    setSelectedCategoryId(item.category_id ?? null);
-    setAmountInput(String(item.amount));
-    setThreshold(item.alert_threshold);
-    setFormError(null);
-    setSheetOpen(true);
-  };
-
-  const closeSheet = () => {
-    if (saving) return;
-    setSheetOpen(false);
-    setFormError(null);
-  };
-
-  const handleSave = async () => {
-    if (busyRef.current || saving) return;
-    const parsedAmount = parseOptionalAmountInput(amountInput);
-    if (!parsedAmount || parsedAmount <= 0) {
-      setFormError('Nominal anggaran harus lebih dari 0.');
-      return;
-    }
-
-    busyRef.current = true;
-    setSaving(true);
-    setFormError(null);
-    try {
-      await budgetApi.upsert({
-        category_id: selectedCategoryId,
-        amount: parsedAmount,
-        alert_threshold: threshold,
-      });
-      setSheetOpen(false);
-      await loadData();
-    } catch (err) {
-      setFormError(describeApiError(err, 'Gagal menyimpan anggaran.'));
-    } finally {
-      busyRef.current = false;
-      setSaving(false);
-    }
-  };
-
-  const handleDelete = () => {
-    if (editingId === null || saving) return;
-    const targetId = editingId;
-    const targetLabel =
-      selectedCategoryId === null
-        ? 'Total pengeluaran bulanan'
-        : categories.find((c) => c.id === selectedCategoryId)?.name || 'kategori ini';
-    Alert.alert('Hapus anggaran', `Hapus batas anggaran untuk ${targetLabel}?`, [
-      { text: 'Batal', style: 'cancel' },
-      {
-        text: 'Hapus',
-        style: 'destructive',
-        onPress: async () => {
-          if (busyRef.current) return;
-          busyRef.current = true;
-          setSaving(true);
-          try {
-            await budgetApi.remove(targetId);
-            setSheetOpen(false);
-            await loadData();
-          } catch (err) {
-            Alert.alert('Gagal menghapus', describeApiError(err, 'Coba lagi.'));
-          } finally {
-            busyRef.current = false;
-            setSaving(false);
-          }
-        },
-      },
-    ]);
-  };
 
   const statusColor = (status: BudgetProgress['status']) => {
     if (status === 'exceeded') return colors.expense;
@@ -214,7 +96,7 @@ export default function BudgetsScreen() {
       <FadeIn>
         <View style={styles.monthBar}>
           <Pressable
-            onPress={() => setPeriod((prev) => shiftMonth(prev.year, prev.month, -1))}
+            onPress={() => shiftPeriod(-1)}
             disabled={false}
             hitSlop={8}
             style={styles.monthArrow}
@@ -227,7 +109,7 @@ export default function BudgetsScreen() {
             {formatMonthYearIndo(period.year, period.month)}
           </Text>
           <Pressable
-            onPress={() => setPeriod((prev) => shiftMonth(prev.year, prev.month, 1))}
+            onPress={() => shiftPeriod(1)}
             disabled={false}
             hitSlop={8}
             style={styles.monthArrow}
@@ -371,100 +253,23 @@ export default function BudgetsScreen() {
         </>
       )}
 
-      <Sheet
+      <BudgetFormSheet
         visible={sheetOpen}
+        editingId={editingId}
+        selectedCategoryId={selectedCategoryId}
+        amountInput={amountInput}
+        threshold={threshold}
+        formError={formError}
+        saving={saving}
+        categories={categories}
+        overview={overview}
+        onSelectCategory={selectTargetCategory}
+        onChangeAmount={setAmountInput}
+        onSelectThreshold={setThreshold}
+        onSave={handleSave}
+        onDelete={handleDelete}
         onClose={closeSheet}
-        title={editingId !== null ? 'Ubah anggaran' : 'Atur anggaran'}
-        footer={
-          <>
-            <Button title="Simpan" loading={saving} onPress={handleSave} size="lg" />
-            {editingId !== null ? (
-              <Button
-                title="Hapus anggaran"
-                variant="danger"
-                onPress={handleDelete}
-                disabled={saving}
-              />
-            ) : null}
-            <Button title="Batal" variant="ghost" onPress={closeSheet} disabled={saving} />
-          </>
-        }
-      >
-        <ScrollView
-          style={styles.sheetScroll}
-          keyboardShouldPersistTaps="handled"
-          showsVerticalScrollIndicator={false}
-        >
-          {formError ? (
-            <Text style={styles.formError} accessibilityLiveRegion="polite">
-              {formError}
-            </Text>
-          ) : null}
-
-          <Text style={styles.fieldLabel}>Target anggaran</Text>
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.chips}
-            keyboardShouldPersistTaps="handled"
-          >
-            <Chip
-              label="Total bulanan"
-              selected={selectedCategoryId === null}
-              onPress={() => {
-                setSelectedCategoryId(null);
-                const existing = overview?.overall_budget;
-                setEditingId(existing?.id ?? null);
-                if (existing) {
-                  setAmountInput(String(existing.amount));
-                  setThreshold(existing.alert_threshold);
-                }
-              }}
-            />
-            {categories.map((cat) => (
-              <Chip
-                key={cat.id}
-                label={cat.name}
-                selected={selectedCategoryId === cat.id}
-                onPress={() => {
-                  setSelectedCategoryId(cat.id);
-                  const existing = overview?.category_budgets.find(
-                    (b) => b.category_id === cat.id
-                  );
-                  setEditingId(existing?.id ?? null);
-                  if (existing) {
-                    setAmountInput(String(existing.amount));
-                    setThreshold(existing.alert_threshold);
-                  }
-                }}
-              />
-            ))}
-          </ScrollView>
-
-          <Input
-            label="Batas bulanan"
-            placeholder="1500000"
-            value={amountInput}
-            onChangeText={setAmountInput}
-            keyboardType="numeric"
-            leading="Rp"
-            editable={!saving}
-            accessibilityLabel="Nominal batas anggaran"
-          />
-
-          <Text style={styles.fieldLabel}>Peringatkan saat pemakaian mencapai</Text>
-          <View style={styles.thresholdRow}>
-            {THRESHOLD_OPTIONS.map((pct) => (
-              <Chip
-                key={pct}
-                label={`${pct}%`}
-                selected={threshold === pct}
-                onPress={() => setThreshold(pct)}
-              />
-            ))}
-          </View>
-        </ScrollView>
-      </Sheet>
+      />
     </Screen>
   );
 }

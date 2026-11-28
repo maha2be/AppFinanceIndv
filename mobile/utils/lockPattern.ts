@@ -31,3 +31,17 @@ export function isValidLockPattern(pattern: readonly number[]): boolean {
   }
   return true;
 }
+
+/** Keep only up to six ASCII decimal digits for PIN entry fields. */
+export function sanitizePinInput(value: string): string {
+  return value.replace(/[^0-9]/g, '').slice(0, 6);
+}
+
+/** Compare two drawn 3x3 lock patterns element-by-element. */
+export function patternsMatch(left: readonly number[], right: readonly number[]): boolean {
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i += 1) {
+    if (left[i] !== right[i]) return false;
+  }
+  return true;
+}

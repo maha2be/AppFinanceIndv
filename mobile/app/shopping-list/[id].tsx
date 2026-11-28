@@ -1,33 +1,25 @@
-import { AppAlert as Alert } from '../../services/appAlert';
-import React, { useCallback, useRef, useState } from 'react';
+import React from 'react';
 import {
   ActivityIndicator,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
-import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { Fonts, Radius, Space } from '../../utils/theme';
 import { createThemedStyles, useTheme } from '../../services/theme';
-import { ShoppingListDetail, ShoppingListItem } from '../../types';
-import { shoppingListApi } from '../../services/shoppingLists';
-import { describeApiError } from '../../services/auth';
+import { useShoppingListDetail } from '../../hooks/useShoppingListDetail';
 import { formatRupiah } from '../../utils/formatRupiah';
-import { localTodayIso } from '../../utils/date';
 import {
   computeBudgetProgress,
   DEFAULT_SHOPPING_GROUPS,
   groupShoppingItems,
-  parseOptionalAmountInput,
 } from '../../utils/shoppingLists';
 import { Screen } from '../../components/ui/Screen';
 import { Card } from '../../components/ui/Card';
 import { Button } from '../../components/ui/Button';
-import { Chip } from '../../components/ui/Chip';
-import { Input } from '../../components/ui/Input';
 import { Progress } from '../../components/ui/Progress';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { ErrorState } from '../../components/ui/ErrorState';
@@ -37,6 +29,7 @@ import {
   ShoppingListItemSheet,
   ShoppingListMetaSheet,
 } from '../../components/shopping/ShoppingListSheets';
+import { ShoppingListGroupCard } from '../../components/shopping/ShoppingListGroupCard';
 
 export default function ShoppingListDetailScreen() {
   const params = useLocalSearchParams<{ id?: string | string[] }>();
@@ -44,290 +37,51 @@ export default function ShoppingListDetailScreen() {
   const listId = Number.parseInt(String(rawId ?? ''), 10);
   const validId = Number.isSafeInteger(listId) && listId > 0;
 
-  const [detail, setDetail] = useState<ShoppingListDetail | null>(null);
-  const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [togglingId, setTogglingId] = useState<number | null>(null);
-  const [recording, setRecording] = useState(false);
-  const [duplicating, setDuplicating] = useState(false);
+  const {
+    detail,
+    refreshing,
+    error,
+    togglingId,
+    recording,
+    duplicating,
+    itemSheetOpen,
+    editingItem,
+    itemGroup,
+    itemName,
+    itemPrice,
+    itemError,
+    itemSaving,
+    metaSheetOpen,
+    metaTitle,
+    metaBudget,
+    metaNotes,
+    metaError,
+    metaSaving,
+    setItemGroup,
+    setItemName,
+    setItemPrice,
+    setMetaTitle,
+    setMetaBudget,
+    setMetaNotes,
+    loadDetail,
+    onRefresh,
+    handleToggleItem,
+    openAddItem,
+    openEditItem,
+    closeItemSheet,
+    handleSaveItem,
+    handleDeleteItem,
+    openMetaSheet,
+    closeMetaSheet,
+    handleSaveMeta,
+    handleDuplicate,
+    handleDeleteList,
+    handleRecordExpense,
+  } = useShoppingListDetail(listId, validId);
 
-  // Item add/edit sheet state
-  const [itemSheetOpen, setItemSheetOpen] = useState(false);
-  const [editingItem, setEditingItem] = useState<ShoppingListItem | null>(null);
-  const [itemGroup, setItemGroup] = useState('Kebutuhan Dapur');
-  const [itemName, setItemName] = useState('');
-  const [itemPrice, setItemPrice] = useState('');
-  const [itemError, setItemError] = useState<string | null>(null);
-  const [itemSaving, setItemSaving] = useState(false);
-
-  // List metadata edit sheet state
-  const [metaSheetOpen, setMetaSheetOpen] = useState(false);
-  const [metaTitle, setMetaTitle] = useState('');
-  const [metaBudget, setMetaBudget] = useState('');
-  const [metaNotes, setMetaNotes] = useState('');
-  const [metaError, setMetaError] = useState<string | null>(null);
-  const [metaSaving, setMetaSaving] = useState(false);
-
-  const actionBusyRef = useRef(false);
   const theme = useTheme();
   const { colors } = theme;
   const styles = useStyles(theme);
-
-  const loadDetail = useCallback(async () => {
-    if (!validId) {
-      setError('Daftar belanja tidak valid.');
-      return;
-    }
-    try {
-      const next = await shoppingListApi.get(listId);
-      setDetail(next);
-      setError(null);
-    } catch (err) {
-      setError(describeApiError(err, 'Gagal memuat detail daftar belanja.'));
-    }
-  }, [listId, validId]);
-
-  useFocusEffect(
-    useCallback(() => {
-      void loadDetail();
-    }, [loadDetail])
-  );
-
-  const onRefresh = async () => {
-    setRefreshing(true);
-    await loadDetail();
-    setRefreshing(false);
-  };
-
-  const handleToggleItem = async (item: ShoppingListItem) => {
-    if (togglingId !== null || recording || itemSaving || metaSaving) return;
-    setTogglingId(item.id);
-    try {
-      await shoppingListApi.updateItem(listId, item.id, {
-        is_checked: !item.is_checked,
-      });
-      await loadDetail();
-    } catch (err) {
-      Alert.alert('Gagal mengubah item', describeApiError(err, 'Coba lagi.'));
-    } finally {
-      setTogglingId(null);
-    }
-  };
-
-  const openAddItem = (presetGroup?: string) => {
-    if (actionBusyRef.current) return;
-    const existingGroups = detail ? groupShoppingItems(detail.items).map((g) => g.groupName) : [];
-    setEditingItem(null);
-    setItemGroup(presetGroup ?? existingGroups[0] ?? DEFAULT_SHOPPING_GROUPS[0]);
-    setItemName('');
-    setItemPrice('');
-    setItemError(null);
-    setItemSheetOpen(true);
-  };
-
-  const openEditItem = (item: ShoppingListItem) => {
-    if (actionBusyRef.current) return;
-    setEditingItem(item);
-    setItemGroup(item.group_name);
-    setItemName(item.name);
-    setItemPrice(item.price != null ? String(item.price) : '');
-    setItemError(null);
-    setItemSheetOpen(true);
-  };
-
-  const closeItemSheet = () => {
-    if (itemSaving) return;
-    setItemSheetOpen(false);
-    setItemError(null);
-  };
-
-  const handleSaveItem = async () => {
-    if (actionBusyRef.current || itemSaving) return;
-    const cleanedName = itemName.trim();
-    if (!cleanedName) {
-      setItemError('Nama item tidak boleh kosong.');
-      return;
-    }
-    const cleanedGroup = itemGroup.trim() || 'Umum';
-    const parsedPrice = parseOptionalAmountInput(itemPrice);
-
-    actionBusyRef.current = true;
-    setItemSaving(true);
-    setItemError(null);
-    try {
-      if (editingItem) {
-        await shoppingListApi.updateItem(listId, editingItem.id, {
-          group_name: cleanedGroup,
-          name: cleanedName,
-          price: parsedPrice,
-        });
-      } else {
-        await shoppingListApi.addItem(listId, {
-          group_name: cleanedGroup,
-          name: cleanedName,
-          price: parsedPrice,
-        });
-      }
-      setItemSheetOpen(false);
-      await loadDetail();
-    } catch (err) {
-      setItemError(describeApiError(err, 'Gagal menyimpan item belanja.'));
-    } finally {
-      actionBusyRef.current = false;
-      setItemSaving(false);
-    }
-  };
-
-  const handleDeleteItem = () => {
-    if (!editingItem || itemSaving) return;
-    const target = editingItem;
-    Alert.alert('Hapus item', `Hapus "${target.name}" dari daftar belanja?`, [
-      { text: 'Batal', style: 'cancel' },
-      {
-        text: 'Hapus',
-        style: 'destructive',
-        onPress: async () => {
-          if (actionBusyRef.current) return;
-          actionBusyRef.current = true;
-          setItemSaving(true);
-          try {
-            await shoppingListApi.removeItem(listId, target.id);
-            setItemSheetOpen(false);
-            await loadDetail();
-          } catch (err) {
-            Alert.alert('Gagal menghapus', describeApiError(err, 'Coba lagi.'));
-          } finally {
-            actionBusyRef.current = false;
-            setItemSaving(false);
-          }
-        },
-      },
-    ]);
-  };
-
-  const openMetaSheet = () => {
-    if (!detail || actionBusyRef.current) return;
-    setMetaTitle(detail.title);
-    setMetaBudget(detail.budget_amount != null ? String(detail.budget_amount) : '');
-    setMetaNotes(detail.notes ?? '');
-    setMetaError(null);
-    setMetaSheetOpen(true);
-  };
-
-  const closeMetaSheet = () => {
-    if (metaSaving) return;
-    setMetaSheetOpen(false);
-    setMetaError(null);
-  };
-
-  const handleSaveMeta = async () => {
-    if (actionBusyRef.current || metaSaving) return;
-    const trimmedTitle = metaTitle.trim();
-    if (!trimmedTitle) {
-      setMetaError('Judul daftar belanja harus diisi.');
-      return;
-    }
-    const parsedBudget = parseOptionalAmountInput(metaBudget);
-    if (metaBudget.trim() && (parsedBudget === null || parsedBudget <= 0)) {
-      setMetaError('Target budget harus lebih dari 0.');
-      return;
-    }
-
-    actionBusyRef.current = true;
-    setMetaSaving(true);
-    setMetaError(null);
-    try {
-      const updated = await shoppingListApi.update(listId, {
-        title: trimmedTitle,
-        budget_amount: parsedBudget,
-        notes: metaNotes.trim() || null,
-      });
-      setDetail(updated);
-      setMetaSheetOpen(false);
-    } catch (err) {
-      setMetaError(describeApiError(err, 'Gagal menyimpan perubahan daftar.'));
-    } finally {
-      actionBusyRef.current = false;
-      setMetaSaving(false);
-    }
-  };
-
-  const handleDuplicate = async () => {
-    if (!detail || actionBusyRef.current || duplicating) return;
-    actionBusyRef.current = true;
-    setDuplicating(true);
-    try {
-      const cloned = await shoppingListApi.duplicate(detail.id);
-      router.replace(`/shopping-list/${cloned.id}`);
-    } catch (err) {
-      Alert.alert('Gagal menyalin', describeApiError(err, 'Coba lagi sebentar lagi.'));
-    } finally {
-      actionBusyRef.current = false;
-      setDuplicating(false);
-    }
-  };
-
-  const handleDeleteList = () => {
-    if (!detail || actionBusyRef.current) return;
-    Alert.alert(
-      'Hapus daftar belanja',
-      `Hapus "${detail.title}"? Transaksi pengeluaran yang sudah tercatat tetap aman.`,
-      [
-        { text: 'Batal', style: 'cancel' },
-        {
-          text: 'Hapus',
-          style: 'destructive',
-          onPress: async () => {
-            if (actionBusyRef.current) return;
-            actionBusyRef.current = true;
-            try {
-              await shoppingListApi.remove(detail.id);
-              router.back();
-            } catch (err) {
-              Alert.alert('Gagal menghapus', describeApiError(err, 'Coba lagi.'));
-            } finally {
-              actionBusyRef.current = false;
-            }
-          },
-        },
-      ]
-    );
-  };
-
-  const handleRecordExpense = () => {
-    if (!detail || detail.unrecorded_checked_total <= 0 || actionBusyRef.current || recording) {
-      return;
-    }
-    const amountText = formatRupiah(detail.unrecorded_checked_total);
-    Alert.alert(
-      'Catat ke pengeluaran',
-      `Catat ${amountText} dari item yang sudah dicentang sebagai transaksi kategori Belanja?`,
-      [
-        { text: 'Batal', style: 'cancel' },
-        {
-          text: 'Catat sekarang',
-          onPress: async () => {
-            if (actionBusyRef.current || recording) return;
-            actionBusyRef.current = true;
-            setRecording(true);
-            try {
-              const res = await shoppingListApi.recordExpense(detail.id, localTodayIso());
-              setDetail(res.shopping_list);
-              Alert.alert(
-                'Tercatat ke pengeluaran',
-                `Transaksi Belanja sebesar ${formatRupiah(res.transaction.amount)} berhasil disimpan.`
-              );
-            } catch (err) {
-              Alert.alert('Gagal mencatat', describeApiError(err, 'Coba lagi sebentar lagi.'));
-            } finally {
-              actionBusyRef.current = false;
-              setRecording(false);
-            }
-          },
-        },
-      ]
-    );
-  };
 
   const groups = detail ? groupShoppingItems(detail.items) : [];
   const budget = detail
@@ -486,74 +240,15 @@ export default function ShoppingListDetailScreen() {
             />
           ) : (
             groups.map((group) => (
-              <View key={group.groupName} style={styles.groupSection}>
-                <View style={styles.groupHeader}>
-                  <Text style={styles.groupTitle}>{group.groupName}</Text>
-                  <Text style={styles.groupSubtotal}>{formatRupiah(group.subtotal)}</Text>
-                </View>
-                <Card style={styles.groupCard} padded={false}>
-                  {group.items.map((item, idx) => {
-                    const isLast = idx === group.items.length - 1;
-                    const busy = togglingId === item.id;
-                    return (
-                      <View
-                        key={item.id}
-                        style={[styles.itemRow, isLast && styles.lastRow]}
-                      >
-                        <Pressable
-                          onPress={() => void handleToggleItem(item)}
-                          disabled={busy}
-                          style={styles.checkHit}
-                          accessibilityRole="checkbox"
-                          accessibilityLabel={`Centang ${item.name}`}
-                          accessibilityState={{ checked: item.is_checked, busy }}
-                        >
-                          <View style={[styles.checkBox, item.is_checked && styles.checkBoxChecked]}>
-                            {busy ? (
-                              <ActivityIndicator
-                                size="small"
-                                color={item.is_checked ? colors.onInk : colors.inkMuted}
-                              />
-                            ) : item.is_checked ? (
-                              <Ionicons name="checkmark" size={14} color={colors.onInk} />
-                            ) : null}
-                          </View>
-                        </Pressable>
-
-                        <Pressable
-                          onPress={() => openEditItem(item)}
-                          style={styles.itemBody}
-                          accessibilityRole="button"
-                          accessibilityLabel={`Edit ${item.name}`}
-                        >
-                          <View style={styles.itemNameCol}>
-                            <Text
-                              style={[
-                                styles.itemName,
-                                item.is_checked && styles.itemNameChecked,
-                              ]}
-                              numberOfLines={2}
-                            >
-                              {item.name}
-                            </Text>
-                            {item.transaction_id !== null && item.transaction_id !== undefined ? (
-                              <Text style={styles.itemBadge}>Tercatat</Text>
-                            ) : null}
-                          </View>
-                          <Text
-                            style={[
-                              styles.itemPrice,
-                              item.price == null && styles.itemPriceMuted,
-                            ]}
-                          >
-                            {item.price != null ? formatRupiah(item.price) : 'Rp -'}
-                          </Text>
-                        </Pressable>
-                      </View>
-                    );
-                  })}
-                </Card>
-              </View>
+              <ShoppingListGroupCard
+                key={group.groupName}
+                groupName={group.groupName}
+                subtotal={group.subtotal}
+                items={group.items}
+                togglingId={togglingId}
+                onToggleItem={handleToggleItem}
+                onEditItem={openEditItem}
+              />
             ))
           )}
 

@@ -217,3 +217,54 @@ export const TYPE_OPTIONS: Array<{ key: TransactionType | ''; label: string }> =
   { key: 'expense', label: 'Pengeluaran' },
   { key: 'investment', label: 'Investasi' },
 ];
+
+/** Format a non-negative integer using Indonesian dot thousands grouping. */
+export function formatNumberIndo(value: number): string {
+  if (!Number.isFinite(value)) return '0';
+  return Math.max(0, Math.round(value))
+    .toString()
+    .replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+}
+
+/** Extract and validate a single YYYY-MM-DD route param value. */
+export function extractValidIsoDate(raw: unknown): string | undefined {
+  const single = Array.isArray(raw) ? raw[0] : raw;
+  if (typeof single !== 'string') return undefined;
+  const trimmed = single.trim();
+  return isValidIsoDate(trimmed) ? trimmed : undefined;
+}
+
+/** Resolve optional start/end date route params into valid initial filters. */
+export function resolveIncomingDateFilters(
+  startRaw: unknown,
+  endRaw: unknown
+): TransactionBrowserFilters {
+  const startDate = extractValidIsoDate(startRaw);
+  const endDate = extractValidIsoDate(endRaw);
+  if (startDate && endDate && startDate > endDate) {
+    return {};
+  }
+  const initial: TransactionBrowserFilters = {};
+  if (startDate) initial.start_date = startDate;
+  if (endDate) initial.end_date = endDate;
+  return initial;
+}
+
+/** Deterministic cache/dedupe key for a transaction browser query. */
+export function serializeQuerySignature(
+  filters: TransactionBrowserFilters,
+  sort: TransactionSort,
+  page: number
+): string {
+  return JSON.stringify({
+    q: filters.q ?? '',
+    start_date: filters.start_date ?? '',
+    end_date: filters.end_date ?? '',
+    type: filters.type ?? '',
+    category_id: filters.category_id ?? null,
+    min_amount: filters.min_amount ?? null,
+    max_amount: filters.max_amount ?? null,
+    sort,
+    page,
+  });
+}

@@ -467,7 +467,7 @@ function loadComponent(componentPath, modules, hooks, h, moduleFallback = [], ex
           if (
             rel === 'services/queryCache.ts' ||
             rel.startsWith('hooks/') ||
-            /^components\/(?:home|settings|shopping|security|transactions)\//.test(rel)
+            /^components\/(?:budgets|home|profile|recurring|security|settings|shopping|transactions)\//.test(rel)
           ) {
             if (perHarnessCache.has(nestedFile)) {
               return perHarnessCache.get(nestedFile);

@@ -1,139 +1,54 @@
-import { AppAlert as Alert } from '../services/appAlert';
-import React, { useCallback, useRef, useState } from 'react';
+import React from 'react';
 import {
   ActivityIndicator,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
-import { router, useFocusEffect } from 'expo-router';
+import { router } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { Fonts, Radius, Space } from '../utils/theme';
 import { createThemedStyles, useTheme } from '../services/theme';
-import { ShoppingListSummary } from '../types';
-import { shoppingListApi } from '../services/shoppingLists';
-import { describeApiError } from '../services/auth';
+import { useShoppingLists } from '../hooks/useShoppingLists';
 import { formatRupiah } from '../utils/formatRupiah';
-import {
-  computeBudgetProgress,
-  defaultMonthlyListTitle,
-  parseOptionalAmountInput,
-} from '../utils/shoppingLists';
+import { computeBudgetProgress } from '../utils/shoppingLists';
 import { Screen } from '../components/ui/Screen';
 import { Card } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
-import { Input } from '../components/ui/Input';
 import { Progress } from '../components/ui/Progress';
-import { Sheet } from '../components/ui/Sheet';
 import { EmptyState } from '../components/ui/EmptyState';
 import { ErrorState } from '../components/ui/ErrorState';
 import { SkeletonRows } from '../components/ui/Skeleton';
 import { FadeIn } from '../components/ui/FadeIn';
+import { CreateShoppingListSheet } from '../components/shopping/CreateShoppingListSheet';
 
 export default function ShoppingListsScreen() {
-  const [lists, setLists] = useState<ShoppingListSummary[] | null>(null);
-  const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [createOpen, setCreateOpen] = useState(false);
-  const [title, setTitle] = useState('');
-  const [budgetInput, setBudgetInput] = useState('');
-  const [notesInput, setNotesInput] = useState('');
-  const [formError, setFormError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [duplicatingId, setDuplicatingId] = useState<number | null>(null);
+  const {
+    lists,
+    refreshing,
+    error,
+    createOpen,
+    title,
+    budgetInput,
+    notesInput,
+    formError,
+    saving,
+    duplicatingId,
+    setTitle,
+    setBudgetInput,
+    setNotesInput,
+    loadData,
+    onRefresh,
+    openCreateSheet,
+    closeCreateSheet,
+    handleCreate,
+    handleDuplicate,
+  } = useShoppingLists();
 
-  const busyRef = useRef(false);
   const theme = useTheme();
   const { colors } = theme;
   const styles = useStyles(theme);
-
-  const loadData = useCallback(async () => {
-    try {
-      const data = await shoppingListApi.list();
-      setLists(data);
-      setError(null);
-    } catch (err) {
-      setError(describeApiError(err, 'Gagal memuat daftar belanja.'));
-    }
-  }, []);
-
-  useFocusEffect(
-    useCallback(() => {
-      void loadData();
-    }, [loadData])
-  );
-
-  const onRefresh = async () => {
-    setRefreshing(true);
-    await loadData();
-    setRefreshing(false);
-  };
-
-  const openCreateSheet = () => {
-    if (busyRef.current) return;
-    setTitle(defaultMonthlyListTitle());
-    setBudgetInput('');
-    setNotesInput('');
-    setFormError(null);
-    setCreateOpen(true);
-  };
-
-  const closeCreateSheet = () => {
-    if (saving) return;
-    setCreateOpen(false);
-    setFormError(null);
-  };
-
-  const handleCreate = async () => {
-    if (busyRef.current || saving) return;
-    const trimmedTitle = title.trim();
-    if (!trimmedTitle) {
-      setFormError('Judul daftar belanja harus diisi.');
-      return;
-    }
-    const parsedBudget = parseOptionalAmountInput(budgetInput);
-    if (budgetInput.trim() && (parsedBudget === null || parsedBudget <= 0)) {
-      setFormError('Target budget harus lebih dari 0.');
-      return;
-    }
-
-    busyRef.current = true;
-    setSaving(true);
-    setFormError(null);
-    try {
-      const created = await shoppingListApi.create({
-        title: trimmedTitle,
-        budget_amount: parsedBudget,
-        notes: notesInput.trim() || null,
-      });
-      setCreateOpen(false);
-      await loadData();
-      router.push(`/shopping-list/${created.id}`);
-    } catch (err) {
-      setFormError(describeApiError(err, 'Gagal membuat daftar belanja.'));
-    } finally {
-      busyRef.current = false;
-      setSaving(false);
-    }
-  };
-
-  const handleDuplicate = async (item: ShoppingListSummary) => {
-    if (busyRef.current || duplicatingId !== null) return;
-    busyRef.current = true;
-    setDuplicatingId(item.id);
-    try {
-      const cloned = await shoppingListApi.duplicate(item.id);
-      await loadData();
-      router.push(`/shopping-list/${cloned.id}`);
-    } catch (err) {
-      Alert.alert('Gagal menyalin', describeApiError(err, 'Coba lagi sebentar lagi.'));
-    } finally {
-      busyRef.current = false;
-      setDuplicatingId(null);
-    }
-  };
 
   return (
     <Screen
@@ -268,60 +183,19 @@ export default function ShoppingListsScreen() {
         </View>
       )}
 
-      <Sheet
+      <CreateShoppingListSheet
         visible={createOpen}
+        title={title}
+        budgetInput={budgetInput}
+        notesInput={notesInput}
+        formError={formError}
+        saving={saving}
+        onChangeTitle={setTitle}
+        onChangeBudget={setBudgetInput}
+        onChangeNotes={setNotesInput}
+        onCreate={handleCreate}
         onClose={closeCreateSheet}
-        title="Daftar belanja baru"
-        footer={
-          <>
-            <Button title="Buat daftar" loading={saving} onPress={handleCreate} size="lg" />
-            <Button title="Batal" variant="ghost" onPress={closeCreateSheet} disabled={saving} />
-          </>
-        }
-      >
-        <ScrollView
-          style={styles.sheetScroll}
-          keyboardShouldPersistTaps="handled"
-          showsVerticalScrollIndicator={false}
-        >
-          {formError ? (
-            <Text style={styles.formError} accessibilityLiveRegion="polite">
-              {formError}
-            </Text>
-          ) : null}
-
-          <Input
-            label="Judul"
-            placeholder="List Belanja Bulanan"
-            value={title}
-            onChangeText={setTitle}
-            maxLength={100}
-            editable={!saving}
-            accessibilityLabel="Judul daftar belanja"
-          />
-          <Input
-            label="Target budget (opsional)"
-            placeholder="500000"
-            value={budgetInput}
-            onChangeText={setBudgetInput}
-            keyboardType="numeric"
-            leading="Rp"
-            editable={!saving}
-            hint="Kosongkan jika tidak memakai batas budget."
-            accessibilityLabel="Target budget"
-          />
-          <Input
-            label="Catatan stok / pengingat (opsional)"
-            placeholder="Misalnya: Masih ada deodorant & tisu. Budget di luar beras."
-            value={notesInput}
-            onChangeText={setNotesInput}
-            multiline
-            maxLength={1000}
-            editable={!saving}
-            accessibilityLabel="Catatan daftar belanja"
-          />
-        </ScrollView>
-      </Sheet>
+      />
     </Screen>
   );
 }

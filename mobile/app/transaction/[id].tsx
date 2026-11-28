@@ -1,8 +1,7 @@
 import { AppAlert as Alert } from '../../services/appAlert';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -11,14 +10,12 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { Fonts, Radius, Space } from '../../utils/theme';
 import { createThemedStyles, useTheme } from '../../services/theme';
-import { Category, Transaction, TransactionType } from '../../types';
+import { TransactionType } from '../../types';
 import { transactionApi } from '../../services/transactions';
-import { categoryApi } from '../../services/categories';
 import { describeApiError } from '../../services/auth';
+import { useTransactionDetailData } from '../../hooks/useTransactionDetailData';
 import { amountFontSize, formatDateIndo, formatRupiah } from '../../utils/formatRupiah';
 import {
-  MAX_ASSET_NAME_LENGTH,
-  MAX_TRANSACTION_NOTE_LENGTH,
   buildTransactionUpdatePayload,
   canDeleteTransaction,
   canEditTransaction,
@@ -27,14 +24,13 @@ import {
   validateTransactionDraft,
 } from '../../utils/transactions';
 import { Screen } from '../../components/ui/Screen';
-import { Input } from '../../components/ui/Input';
 import { Button } from '../../components/ui/Button';
-import { Chip } from '../../components/ui/Chip';
 import { Amount } from '../../components/ui/Amount';
 import { ErrorState } from '../../components/ui/ErrorState';
-import { Skeleton, SkeletonRows } from '../../components/ui/Skeleton';
+import { SkeletonRows } from '../../components/ui/Skeleton';
 import { FadeIn } from '../../components/ui/FadeIn';
 import { DerivedTransactionLockCard } from '../../components/transactions/TransactionDetailSections';
+import { TransactionEditForm } from '../../components/transactions/TransactionEditForm';
 
 export default function TransactionDetailScreen() {
   const params = useLocalSearchParams<{ id?: string | string[] }>();
@@ -74,112 +70,36 @@ export default function TransactionDetailScreen() {
     },
   };
 
-  const [transaction, setTransaction] = useState<Transaction | null>(null);
-  const [categories, setCategories] = useState<Category[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadingCategories, setLoadingCategories] = useState(false);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [categoryError, setCategoryError] = useState<string | null>(null);
+  const {
+    mountedRef,
+    transaction,
+    setTransaction,
+    categories,
+    loading,
+    loadingCategories,
+    loadError,
+    categoryError,
+    amount,
+    transactionDate,
+    selectedCategoryId,
+    note,
+    assetName,
+    setAmount,
+    setTransactionDate,
+    setSelectedCategoryId,
+    setNote,
+    setAssetName,
+    hydrateDraft,
+    loadCategories,
+    loadDetail,
+  } = useTransactionDetailData(transactionId, validId);
+
   const [formError, setFormError] = useState<string | null>(null);
-
-  const [amount, setAmount] = useState('');
-  const [transactionDate, setTransactionDate] = useState('');
-  const [selectedCategoryId, setSelectedCategoryId] = useState<number | null>(null);
-  const [note, setNote] = useState('');
-  const [assetName, setAssetName] = useState('');
-
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
-  const mountedRef = useRef(true);
-  const requestIdRef = useRef(0);
-  const draftHydratedForIdRef = useRef<number | null>(null);
   const savingRef = useRef(false);
   const deletingRef = useRef(false);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  const hydrateDraft = useCallback((tx: Transaction) => {
-    setAmount(String(tx.amount));
-    setTransactionDate(tx.transaction_date);
-    setSelectedCategoryId(tx.category_id ?? null);
-    setNote(tx.note ?? '');
-    setAssetName(tx.asset_name ?? '');
-    draftHydratedForIdRef.current = tx.id;
-  }, []);
-
-  const loadCategories = useCallback(async (type: TransactionType) => {
-    const currentRequest = requestIdRef.current;
-    setLoadingCategories(true);
-    setCategoryError(null);
-    try {
-      const items = await categoryApi.getCategories(type);
-      if (!mountedRef.current || currentRequest !== requestIdRef.current) return;
-      setCategories(items);
-    } catch (err) {
-      if (!mountedRef.current || currentRequest !== requestIdRef.current) return;
-      setCategoryError(describeApiError(err, 'Gagal memuat daftar kategori.'));
-    } finally {
-      if (mountedRef.current && currentRequest === requestIdRef.current) {
-        setLoadingCategories(false);
-      }
-    }
-  }, []);
-
-  const loadDetail = useCallback(
-    async (options?: { forceResetDraft?: boolean }) => {
-      if (!validId) {
-        setLoading(false);
-        setLoadError('ID transaksi tidak valid.');
-        return;
-      }
-
-      const currentRequest = ++requestIdRef.current;
-      setLoading(true);
-      setLoadError(null);
-
-      try {
-        const tx = await transactionApi.getTransaction(transactionId);
-        if (!mountedRef.current || currentRequest !== requestIdRef.current) {
-          return;
-        }
-        setTransaction(tx);
-
-        if (options?.forceResetDraft || draftHydratedForIdRef.current !== tx.id) {
-          hydrateDraft(tx);
-        }
-
-        if (canEditTransaction(tx)) {
-          await loadCategories(tx.type);
-        }
-      } catch (err) {
-        if (!mountedRef.current || currentRequest !== requestIdRef.current) {
-          return;
-        }
-        setLoadError(
-          describeApiError(
-            err,
-            'Gagal memuat detail transaksi. Periksa koneksi lalu coba lagi.'
-          )
-        );
-      } finally {
-        if (mountedRef.current && currentRequest === requestIdRef.current) {
-          setLoading(false);
-        }
-      }
-    },
-    [hydrateDraft, loadCategories, transactionId, validId]
-  );
-
-  useEffect(() => {
-    draftHydratedForIdRef.current = null;
-    loadDetail({ forceResetDraft: true });
-  }, [loadDetail]);
 
   const editable = canEditTransaction(transaction);
   const deletable = canDeleteTransaction(transaction);
@@ -412,150 +332,29 @@ export default function TransactionDetailScreen() {
               onOpenDebts={() => router.push('/debts')}
             />
           ) : (
-            <FadeIn delay={60}>
-              {formError ? (
-                <Text style={styles.formError} accessibilityLiveRegion="polite">
-                  {formError}
-                </Text>
-              ) : null}
-
-              <Input
-                label="Nominal"
-                placeholder="0"
-                value={amount}
-                onChangeText={setAmount}
-                keyboardType="numeric"
-                leading="Rp"
-                editable={editable && !busy}
-                fieldStyle={styles.amountField}
-              />
-
-              <Input
-                label="Tanggal transaksi"
-                placeholder="YYYY-MM-DD"
-                value={transactionDate}
-                onChangeText={setTransactionDate}
-                keyboardType="numbers-and-punctuation"
-                autoCapitalize="none"
-                editable={editable && !busy}
-                hint="Format YYYY-MM-DD, misalnya 2026-11-09."
-              />
-
-              <View style={styles.categorySection}>
-                <View style={styles.categoryHeader}>
-                  <Text style={styles.fieldLabel}>Kategori</Text>
-                  {selectedCategoryId !== null ? (
-                    <Pressable
-                      onPress={() => { if (!busy) setSelectedCategoryId(null); }}
-                      disabled={busy}
-                      hitSlop={8}
-                      accessibilityRole="button"
-                      accessibilityLabel="Kosongkan kategori"
-                    >
-                      <Text style={styles.clearLink}>Tanpa kategori</Text>
-                    </Pressable>
-                  ) : null}
-                </View>
-
-                {categoryError ? (
-                  <ErrorState
-                    message={categoryError}
-                    onRetry={() => loadCategories(transaction.type)}
-                  />
-                ) : loadingCategories ? (
-                  <View style={styles.chips}>
-                    {[88, 108, 76].map((width) => (
-                      <Skeleton key={width} width={width} height={44} radius={999} />
-                    ))}
-                  </View>
-                ) : (
-                  <ScrollView
-                    horizontal
-                    showsHorizontalScrollIndicator={false}
-                    contentContainerStyle={styles.chips}
-                    keyboardShouldPersistTaps="handled"
-                  >
-                    <Chip
-                      label="Tanpa kategori"
-                      selected={selectedCategoryId === null}
-                      onPress={() => setSelectedCategoryId(null)}
-                    />
-                    {categories.map((cat) => (
-                      <Chip
-                        key={cat.id}
-                        label={cat.name}
-                        selected={selectedCategoryId === cat.id}
-                        onPress={() => { if (!busy) setSelectedCategoryId(cat.id); }}
-                      />
-                    ))}
-                  </ScrollView>
-                )}
-              </View>
-
-              {transaction.type === 'investment' ? (
-                <View>
-                  <Input
-                    label="Nama aset (opsional)"
-                    placeholder="BTC, BBCA, Emas Antam"
-                    value={assetName}
-                    onChangeText={setAssetName}
-                    maxLength={MAX_ASSET_NAME_LENGTH}
-                    editable={editable && !busy}
-                    hint="Kosongkan untuk menghapus nama aset."
-                  />
-                  {assetName.trim().length > 0 ? (
-                    <Pressable
-                      onPress={() => setAssetName('')}
-                      disabled={busy}
-                      hitSlop={8}
-                      style={styles.inlineClear}
-                      accessibilityRole="button"
-                      accessibilityLabel="Hapus nama aset"
-                    >
-                      <Text style={styles.clearLink}>Kosongkan nama aset</Text>
-                    </Pressable>
-                  ) : null}
-                </View>
-              ) : null}
-
-              <View>
-                <Input
-                  label="Catatan (opsional)"
-                  placeholder="Catatan tambahan"
-                  value={note}
-                  onChangeText={setNote}
-                  maxLength={MAX_TRANSACTION_NOTE_LENGTH}
-                  editable={editable && !busy}
-                  returnKeyType="done"
-                  hint="Kosongkan untuk menghapus catatan."
-                />
-                {note.trim().length > 0 ? (
-                  <Pressable
-                    onPress={() => setNote('')}
-                    disabled={busy}
-                    hitSlop={8}
-                    style={styles.inlineClear}
-                    accessibilityRole="button"
-                    accessibilityLabel="Hapus catatan"
-                  >
-                    <Text style={styles.clearLink}>Kosongkan catatan</Text>
-                  </Pressable>
-                ) : null}
-              </View>
-
-              {deletable ? (
-                <View style={styles.deleteSection}>
-                  <Button
-                    title="Hapus transaksi"
-                    variant="danger"
-                    icon="trash-outline"
-                    loading={deleting}
-                    disabled={busy}
-                    onPress={handleConfirmDelete}
-                  />
-                </View>
-              ) : null}
-            </FadeIn>
+            <TransactionEditForm
+              transaction={transaction}
+              editable={editable}
+              deletable={deletable}
+              busy={busy}
+              deleting={deleting}
+              formError={formError}
+              amount={amount}
+              transactionDate={transactionDate}
+              selectedCategoryId={selectedCategoryId}
+              note={note}
+              assetName={assetName}
+              categories={categories}
+              loadingCategories={loadingCategories}
+              categoryError={categoryError}
+              onChangeAmount={setAmount}
+              onChangeDate={setTransactionDate}
+              onSelectCategory={setSelectedCategoryId}
+              onChangeAssetName={setAssetName}
+              onChangeNote={setNote}
+              onRetryCategories={() => loadCategories(transaction.type)}
+              onConfirmDelete={handleConfirmDelete}
+            />
           )}
         </>
       ) : null}
