@@ -12,7 +12,7 @@ from collections.abc import Callable
 
 from .postgres_schema import run_postgres_migrations
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 
 def _create_core_tables(connection: sqlite3.Connection) -> None:
@@ -494,6 +494,46 @@ def _migration_11(connection: sqlite3.Connection) -> None:
     )
 
 
+def _migration_12(connection: sqlite3.Connection) -> None:
+    """Add persistent rate-limit buckets and rotating refresh-token tracking."""
+
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS rate_limits (
+            bucket_key TEXT PRIMARY KEY,
+            failures_json TEXT NOT NULL,
+            expires_at INTEGER NOT NULL
+        )
+        """
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_rate_limits_expires "
+        "ON rate_limits (expires_at)"
+    )
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS refresh_tokens (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            jti TEXT NOT NULL UNIQUE,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            token_version INTEGER NOT NULL,
+            expires_at INTEGER NOT NULL,
+            revoked_at INTEGER,
+            replaced_by_jti TEXT,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_refresh_tokens_user "
+        "ON refresh_tokens (user_id)"
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_refresh_tokens_expires "
+        "ON refresh_tokens (expires_at)"
+    )
+
+
 _MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {
     1: _migration_1,
     2: _migration_2,
@@ -506,6 +546,7 @@ _MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {
     9: _migration_9,
     10: _migration_10,
     11: _migration_11,
+    12: _migration_12,
 }
 
 
@@ -561,3 +602,27 @@ def init_db(connection: sqlite3.Connection) -> None:
     """Backward-compatible alias used by callers and tests."""
 
     run_migrations(connection)
+
+
+def main() -> int:
+    """Run pending schema migrations using DIRECT_DATABASE_URL or DATABASE_URL."""
+
+    from ..config import get_common_settings
+    from .connection import close_pools, open_database
+
+    settings = get_common_settings()
+    connection = open_database(
+        settings.database_path,
+        url=settings.migration_database_url,
+    )
+    try:
+        version = run_migrations(connection)
+        print(f"Schema migrated to version {version}")
+        return 0
+    finally:
+        connection.close()
+        close_pools()
+
+
+if __name__ == "__main__":  # pragma: no cover - CLI entrypoint
+    raise SystemExit(main())

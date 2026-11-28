@@ -1,4 +1,5 @@
 import { api } from './api';
+import { CACHE_KEYS, invalidateCache } from './queryCache';
 import {
   ShoppingListDetail,
   ShoppingListItem,
@@ -29,6 +30,7 @@ export const shoppingListApi = {
     }>;
   }): Promise<ShoppingListDetail> {
     const res = await api.post<ShoppingListDetail>('/api/shopping-lists', payload);
+    invalidateCache(CACHE_KEYS.shoppingListsPrefix);
     return res.data;
   },
 
@@ -41,11 +43,13 @@ export const shoppingListApi = {
     }
   ): Promise<ShoppingListDetail> {
     const res = await api.put<ShoppingListDetail>(`/api/shopping-lists/${id}`, payload);
+    invalidateCache(CACHE_KEYS.shoppingListsPrefix);
     return res.data;
   },
 
   async remove(id: number): Promise<void> {
     await api.delete(`/api/shopping-lists/${id}`);
+    invalidateCache(CACHE_KEYS.shoppingListsPrefix);
   },
 
   async duplicate(id: number, title?: string): Promise<ShoppingListDetail> {
@@ -53,6 +57,7 @@ export const shoppingListApi = {
       `/api/shopping-lists/${id}/duplicate`,
       title ? { title } : {}
     );
+    invalidateCache(CACHE_KEYS.shoppingListsPrefix);
     return res.data;
   },
 
@@ -69,6 +74,7 @@ export const shoppingListApi = {
       `/api/shopping-lists/${listId}/items`,
       payload
     );
+    invalidateCache(CACHE_KEYS.shoppingListsPrefix);
     return res.data;
   },
 
@@ -86,11 +92,13 @@ export const shoppingListApi = {
       `/api/shopping-lists/${listId}/items/${itemId}`,
       payload
     );
+    invalidateCache(CACHE_KEYS.shoppingListsPrefix);
     return res.data;
   },
 
   async removeItem(listId: number, itemId: number): Promise<void> {
     await api.delete(`/api/shopping-lists/${listId}/items/${itemId}`);
+    invalidateCache(CACHE_KEYS.shoppingListsPrefix);
   },
 
   async recordExpense(
@@ -101,6 +109,14 @@ export const shoppingListApi = {
       `/api/shopping-lists/${listId}/record-expense`,
       transactionDate ? { transaction_date: transactionDate } : {}
     );
+    invalidateCache([
+      CACHE_KEYS.shoppingListsPrefix,
+      CACHE_KEYS.dashboardPrefix,
+      CACHE_KEYS.reportsPrefix,
+      CACHE_KEYS.cashFlowPrefix,
+      CACHE_KEYS.budgetsPrefix,
+      CACHE_KEYS.transactionsPrefix,
+    ]);
     return res.data;
   },
 };

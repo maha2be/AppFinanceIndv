@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Query, status
 
 from finance_core.db.connection import transaction
 from finance_core.db.shopping_lists import (
@@ -24,6 +24,7 @@ from finance_core.db.users import AppUser
 from finance_core.timezones import today_in
 
 from ..auth.dependencies import get_current_user, get_db
+from ..errors import ApiError
 from ..models.schemas import (
     ShoppingListCreate,
     ShoppingListDetailResponse,
@@ -84,7 +85,11 @@ def create_new_shopping_list(
                 items=[item.model_dump() for item in payload.items],
             )
     except ValueError as error:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(error)) from error
+        raise ApiError(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(error),
+            error_code="shopping_list_invalid",
+        ) from error
     return _detail_response(summary, items)
 
 
@@ -98,7 +103,11 @@ def get_one_shopping_list(
 
     detail = get_shopping_list_detail(db, user_id=current_user.id, list_id=list_id)
     if detail is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=NOT_FOUND_LIST)
+        raise ApiError(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=NOT_FOUND_LIST,
+            error_code="shopping_list_not_found",
+        )
     return _detail_response(*detail)
 
 
@@ -123,10 +132,18 @@ def update_one_shopping_list(
                 notes=payload.notes if "notes" in fields else _UNSET,
             )
     except ValueError as error:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(error)) from error
+        raise ApiError(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(error),
+            error_code="shopping_list_invalid",
+        ) from error
 
     if updated is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=NOT_FOUND_LIST)
+        raise ApiError(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=NOT_FOUND_LIST,
+            error_code="shopping_list_not_found",
+        )
     return _detail_response(*updated)
 
 
@@ -141,7 +158,11 @@ def delete_one_shopping_list(
     with transaction(db):
         deleted = delete_shopping_list(db, user_id=current_user.id, list_id=list_id)
     if not deleted:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=NOT_FOUND_LIST)
+        raise ApiError(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=NOT_FOUND_LIST,
+            error_code="shopping_list_not_found",
+        )
 
 
 @router.post(
@@ -166,9 +187,17 @@ def duplicate_one_shopping_list(
                 title=payload.title if payload is not None else None,
             )
     except ValueError as error:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(error)) from error
+        raise ApiError(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(error),
+            error_code="shopping_list_invalid",
+        ) from error
     if duplicated is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=NOT_FOUND_LIST)
+        raise ApiError(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=NOT_FOUND_LIST,
+            error_code="shopping_list_not_found",
+        )
     return _detail_response(*duplicated)
 
 
@@ -197,9 +226,17 @@ def add_item_to_shopping_list(
                 is_checked=payload.is_checked,
             )
     except ValueError as error:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(error)) from error
+        raise ApiError(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(error),
+            error_code="shopping_list_item_invalid",
+        ) from error
     if item is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=NOT_FOUND_LIST)
+        raise ApiError(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=NOT_FOUND_LIST,
+            error_code="shopping_list_not_found",
+        )
     return ShoppingListItemResponse.model_validate(item)
 
 
@@ -227,9 +264,17 @@ def update_item_in_shopping_list(
                 is_checked=payload.is_checked if "is_checked" in fields else _UNSET,
             )
     except ValueError as error:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(error)) from error
+        raise ApiError(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(error),
+            error_code="shopping_list_item_invalid",
+        ) from error
     if updated is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=NOT_FOUND_ITEM)
+        raise ApiError(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=NOT_FOUND_ITEM,
+            error_code="shopping_list_item_not_found",
+        )
     return ShoppingListItemResponse.model_validate(updated)
 
 
@@ -247,7 +292,11 @@ def delete_item_from_shopping_list(
             db, user_id=current_user.id, list_id=list_id, item_id=item_id
         )
     if not deleted:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=NOT_FOUND_ITEM)
+        raise ApiError(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=NOT_FOUND_ITEM,
+            error_code="shopping_list_item_not_found",
+        )
 
 
 @router.post("/{list_id}/record-expense", response_model=ShoppingListRecordExpenseResponse)
@@ -273,10 +322,18 @@ def record_checked_items_as_expense(
                 transaction_date=tx_date,
             )
     except ValueError as error:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(error)) from error
+        raise ApiError(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(error),
+            error_code="shopping_list_record_invalid",
+        ) from error
 
     if recorded is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=NOT_FOUND_LIST)
+        raise ApiError(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=NOT_FOUND_LIST,
+            error_code="shopping_list_not_found",
+        )
 
     tx, summary, items = recorded
     return ShoppingListRecordExpenseResponse(

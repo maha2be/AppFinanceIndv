@@ -29,11 +29,14 @@ import { Button } from '../../components/ui/Button';
 import { Chip } from '../../components/ui/Chip';
 import { Input } from '../../components/ui/Input';
 import { Progress } from '../../components/ui/Progress';
-import { Sheet } from '../../components/ui/Sheet';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { ErrorState } from '../../components/ui/ErrorState';
 import { SkeletonRows } from '../../components/ui/Skeleton';
 import { FadeIn } from '../../components/ui/FadeIn';
+import {
+  ShoppingListItemSheet,
+  ShoppingListMetaSheet,
+} from '../../components/shopping/ShoppingListSheets';
 
 export default function ShoppingListDetailScreen() {
   const params = useLocalSearchParams<{ id?: string | string[] }>();
@@ -573,138 +576,36 @@ export default function ShoppingListDetailScreen() {
         </>
       ) : null}
 
-      {/* Add / Edit Item Sheet */}
-      <Sheet
+      <ShoppingListItemSheet
         visible={itemSheetOpen}
+        isEditing={Boolean(editingItem)}
+        itemGroup={itemGroup}
+        itemName={itemName}
+        itemPrice={itemPrice}
+        itemError={itemError}
+        saving={itemSaving}
+        groupSuggestions={groupSuggestions}
+        onChangeGroup={setItemGroup}
+        onChangeName={setItemName}
+        onChangePrice={setItemPrice}
+        onSave={handleSaveItem}
+        onDelete={handleDeleteItem}
         onClose={closeItemSheet}
-        title={editingItem ? 'Edit item' : 'Tambah item'}
-        footer={
-          <>
-            <Button title="Simpan" loading={itemSaving} onPress={handleSaveItem} size="lg" />
-            {editingItem ? (
-              <Button
-                title="Hapus item"
-                variant="danger"
-                onPress={handleDeleteItem}
-                disabled={itemSaving}
-              />
-            ) : null}
-            <Button title="Batal" variant="ghost" onPress={closeItemSheet} disabled={itemSaving} />
-          </>
-        }
-      >
-        <ScrollView
-          style={styles.sheetScroll}
-          keyboardShouldPersistTaps="handled"
-          showsVerticalScrollIndicator={false}
-        >
-          {itemError ? (
-            <Text style={styles.formError} accessibilityLiveRegion="polite">
-              {itemError}
-            </Text>
-          ) : null}
+      />
 
-          <Text style={styles.chipLabel}>Grup kebutuhan</Text>
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.chips}
-            keyboardShouldPersistTaps="handled"
-          >
-            {groupSuggestions.map((g) => (
-              <Chip
-                key={g}
-                label={g}
-                selected={itemGroup.trim() === g}
-                onPress={() => setItemGroup(g)}
-              />
-            ))}
-          </ScrollView>
-
-          <Input
-            label="Nama grup"
-            placeholder="Misalnya: Kebutuhan Dapur"
-            value={itemGroup}
-            onChangeText={setItemGroup}
-            maxLength={60}
-            editable={!itemSaving}
-            accessibilityLabel="Nama grup item"
-          />
-          <Input
-            label="Nama item & takaran"
-            placeholder="Misalnya: Beras 10 kg"
-            value={itemName}
-            onChangeText={setItemName}
-            maxLength={120}
-            editable={!itemSaving}
-            accessibilityLabel="Nama item belanja"
-          />
-          <Input
-            label="Harga perkiraan / aktual (opsional)"
-            placeholder="Kosongkan jika belum ada harga"
-            value={itemPrice}
-            onChangeText={setItemPrice}
-            keyboardType="numeric"
-            leading="Rp"
-            editable={!itemSaving}
-            accessibilityLabel="Harga item belanja"
-          />
-        </ScrollView>
-      </Sheet>
-
-      {/* Edit List Metadata Sheet */}
-      <Sheet
+      <ShoppingListMetaSheet
         visible={metaSheetOpen}
+        title={metaTitle}
+        budget={metaBudget}
+        notes={metaNotes}
+        error={metaError}
+        saving={metaSaving}
+        onChangeTitle={setMetaTitle}
+        onChangeBudget={setMetaBudget}
+        onChangeNotes={setMetaNotes}
+        onSave={handleSaveMeta}
         onClose={closeMetaSheet}
-        title="Edit daftar belanja"
-        footer={
-          <>
-            <Button title="Simpan" loading={metaSaving} onPress={handleSaveMeta} size="lg" />
-            <Button title="Batal" variant="ghost" onPress={closeMetaSheet} disabled={metaSaving} />
-          </>
-        }
-      >
-        <ScrollView
-          style={styles.sheetScroll}
-          keyboardShouldPersistTaps="handled"
-          showsVerticalScrollIndicator={false}
-        >
-          {metaError ? (
-            <Text style={styles.formError} accessibilityLiveRegion="polite">
-              {metaError}
-            </Text>
-          ) : null}
-
-          <Input
-            label="Judul"
-            value={metaTitle}
-            onChangeText={setMetaTitle}
-            maxLength={100}
-            editable={!metaSaving}
-            accessibilityLabel="Edit judul daftar"
-          />
-          <Input
-            label="Target budget (opsional)"
-            placeholder="500000"
-            value={metaBudget}
-            onChangeText={setMetaBudget}
-            keyboardType="numeric"
-            leading="Rp"
-            editable={!metaSaving}
-            accessibilityLabel="Edit target budget"
-          />
-          <Input
-            label="Catatan stok / pengingat"
-            placeholder="Masih ada: deodorant, tisu..."
-            value={metaNotes}
-            onChangeText={setMetaNotes}
-            multiline
-            maxLength={1000}
-            editable={!metaSaving}
-            accessibilityLabel="Edit catatan daftar"
-          />
-        </ScrollView>
-      </Sheet>
+      />
     </Screen>
   );
 }

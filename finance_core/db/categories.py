@@ -6,6 +6,7 @@ import sqlite3
 from dataclasses import dataclass
 
 from ..domain import TransactionType
+from .connection import insert_returning_id
 
 
 @dataclass(frozen=True)
@@ -128,20 +129,70 @@ def create_category(
 ) -> Category:
     """Create a custom category for a user."""
     connection.row_factory = sqlite3.Row
-    cursor = connection.execute(
+    cleaned_name = name.strip()
+    cleaned_aliases = aliases.strip()
+    category_id = insert_returning_id(
+        connection,
         """
         INSERT INTO categories (user_id, type, name, aliases, is_default)
         VALUES (?, ?, ?, ?, 0)
         """,
-        (user_id, type, name.strip(), aliases.strip()),
+        (user_id, type, cleaned_name, cleaned_aliases),
     )
     return Category(
-        id=cursor.lastrowid,
+        id=category_id,
         user_id=user_id,
         type=type,
-        name=name.strip(),
-        aliases=aliases.strip(),
+        name=cleaned_name,
+        aliases=cleaned_aliases,
         is_default=0,
+    )
+
+
+def find_category_id(
+    connection: sqlite3.Connection,
+    *,
+    user_id: int,
+    category_type: str,
+    category_name: str,
+) -> int | None:
+    """Return the category ID matching a user's category name and type."""
+
+    row = connection.execute(
+        """
+        SELECT id FROM categories
+        WHERE user_id = ? AND type = ? AND LOWER(name) = LOWER(?)
+        """,
+        (user_id, category_type, category_name),
+    ).fetchone()
+    return None if row is None else int(row["id"])
+
+
+def find_or_create_category(
+    connection: sqlite3.Connection,
+    *,
+    user_id: int,
+    category_type: str,
+    category_name: str,
+) -> int:
+    """Find a category by name/type or create it for this user."""
+
+    existing_id = find_category_id(
+        connection,
+        user_id=user_id,
+        category_type=category_type,
+        category_name=category_name,
+    )
+    if existing_id is not None:
+        return existing_id
+
+    return insert_returning_id(
+        connection,
+        """
+        INSERT INTO categories (user_id, type, name, aliases, is_default)
+        VALUES (?, ?, ?, '', 0)
+        """,
+        (user_id, category_type, category_name.strip()),
     )
 
 

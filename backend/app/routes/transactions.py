@@ -6,9 +6,13 @@ import sqlite3
 from datetime import date
 from typing import Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Query, status
 
-from finance_core.db.categories import category_belongs_to, list_categories
+from finance_core.db.categories import (
+    category_belongs_to,
+    find_or_create_category,
+    list_categories,
+)
 from finance_core.db.connection import transaction as db_transaction
 from finance_core.db.transactions import (
     DerivedTransactionError,
@@ -25,11 +29,11 @@ from finance_core.domain import transaction_type_label
 from finance_core.services.quick_input_parser import parse_quick_input
 from finance_core.services.transaction_service import (
     TransactionServiceError,
-    find_or_create_category,
     save_quick_input_transaction,
 )
 
 from ..auth.dependencies import get_current_user, get_db
+from ..errors import ApiError
 from ..models.schemas import (
     QuickInputPreviewResponse,
     QuickInputRequest,
@@ -64,18 +68,19 @@ def create_new_transaction(
 ) -> TransactionResponse:
     """Create a new transaction manually."""
 
-    category_id = payload.category_id
-    if category_id is not None and not category_belongs_to(
-        db,
-        user_id=current_user.id,
-        category_id=category_id,
-        category_type=payload.type,
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Kategori tidak valid untuk transaksi ini.",
-        )
     with db_transaction(db):
+        category_id = payload.category_id
+        if category_id is not None and not category_belongs_to(
+            db,
+            user_id=current_user.id,
+            category_id=category_id,
+            category_type=payload.type,
+        ):
+            raise ApiError(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Kategori tidak valid untuk transaksi ini.",
+                error_code="invalid_category",
+            )
         if category_id is None and payload.category_name:
             category_id = find_or_create_category(
                 db,
@@ -151,18 +156,20 @@ def confirm_quick_input(
         custom_categories=_custom_categories(db, current_user.id),
     )
     if result.error:
-        raise HTTPException(
+        raise ApiError(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=result.error,
+            error_code="quick_input_invalid",
         )
 
     try:
         with db_transaction(db):
             transaction = save_quick_input_transaction(db, user_id=current_user.id, preview=result)
     except TransactionServiceError as error:
-        raise HTTPException(
+        raise ApiError(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(error),
+            error_code="quick_input_invalid",
         ) from error
 
     return TransactionResponse.model_validate(transaction)
@@ -232,14 +239,16 @@ def get_transaction_page(
     """
 
     if start_date and end_date and start_date > end_date:
-        raise HTTPException(
+        raise ApiError(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Tanggal awal tidak boleh setelah tanggal akhir.",
+            error_code="invalid_date_range",
         )
     if min_amount is not None and max_amount is not None and min_amount > max_amount:
-        raise HTTPException(
+        raise ApiError(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Nominal minimum tidak boleh lebih dari nominal maksimum.",
+            error_code="invalid_amount_range",
         )
 
     result = list_transactions_page(
@@ -279,7 +288,11 @@ def get_transaction(
         transaction_id=transaction_id,
     )
     if transaction is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=NOT_FOUND_DETAIL)
+        raise ApiError(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=NOT_FOUND_DETAIL,
+            error_code="transaction_not_found",
+        )
     return TransactionResponse.model_validate(transaction)
 
 
@@ -292,27 +305,32 @@ def edit_transaction(
 ) -> TransactionResponse:
     """Update fields of an existing transaction."""
 
-    if payload.category_id is not None:
-        existing = get_transaction_by_id(
-            db,
-            user_id=current_user.id,
-            transaction_id=transaction_id,
-        )
-        if existing is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=NOT_FOUND_DETAIL)
-        if not category_belongs_to(
-            db,
-            user_id=current_user.id,
-            category_id=payload.category_id,
-            category_type=existing.type,
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Kategori tidak valid untuk transaksi ini.",
-            )
-
     try:
         with db_transaction(db):
+            if payload.category_id is not None:
+                existing = get_transaction_by_id(
+                    db,
+                    user_id=current_user.id,
+                    transaction_id=transaction_id,
+                )
+                if existing is None:
+                    raise ApiError(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail=NOT_FOUND_DETAIL,
+                        error_code="transaction_not_found",
+                    )
+                if not category_belongs_to(
+                    db,
+                    user_id=current_user.id,
+                    category_id=payload.category_id,
+                    category_type=existing.type,
+                ):
+                    raise ApiError(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Kategori tidak valid untuk transaksi ini.",
+                        error_code="invalid_category",
+                    )
+
             updated = update_transaction(
                 db,
                 user_id=current_user.id,
@@ -321,9 +339,17 @@ def edit_transaction(
                 **payload.model_dump(exclude_unset=True, mode="json"),
             )
     except DerivedTransactionError as error:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
+        raise ApiError(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(error),
+            error_code="derived_transaction_locked",
+        ) from error
     if updated is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=NOT_FOUND_DETAIL)
+        raise ApiError(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=NOT_FOUND_DETAIL,
+            error_code="transaction_not_found",
+        )
     return TransactionResponse.model_validate(updated)
 
 
@@ -341,7 +367,15 @@ def remove_transaction(
                 db, user_id=current_user.id, transaction_id=transaction_id, source="api"
             )
     except DerivedTransactionError as error:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
+        raise ApiError(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(error),
+            error_code="derived_transaction_locked",
+        ) from error
 
     if not deleted:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=NOT_FOUND_DETAIL)
+        raise ApiError(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=NOT_FOUND_DETAIL,
+            error_code="transaction_not_found",
+        )

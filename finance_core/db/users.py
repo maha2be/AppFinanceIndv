@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from .categories import seed_default_categories
-from .connection import transaction
+from .connection import insert_returning_id, transaction
 
 
 @dataclass(frozen=True)
@@ -168,15 +168,14 @@ def create_mobile_user(
     """Create a mobile user and seed their default categories."""
 
     with transaction(connection):
-        cursor = connection.execute(
+        user_id = insert_returning_id(
+            connection,
             """
             INSERT INTO users (email, password_hash, first_name, timezone, currency)
             VALUES (?, ?, ?, ?, ?)
             """,
             (email.strip().lower(), password_hash, first_name, timezone, currency),
         )
-
-        user_id = cursor.lastrowid
         seed_default_categories(connection, user_id)
 
     user = get_user_by_id(connection, user_id)
@@ -197,16 +196,14 @@ def create_google_user(
     """Create a passwordless Google user. The caller owns the transaction boundary."""
 
     validated_sub = _validate_google_sub(google_sub)
-    cursor = connection.execute(
+    user_id = insert_returning_id(
+        connection,
         """
         INSERT INTO users (google_sub, email, password_hash, first_name, timezone, currency)
         VALUES (?, ?, NULL, ?, ?, ?)
         """,
         (validated_sub, email.strip().lower(), first_name, timezone, currency),
     )
-    # Read immediately: PostgreSQL's lazy lastrowid uses lastval(), which the
-    # category inserts below would otherwise replace.
-    user_id = cursor.lastrowid
     seed_default_categories(connection, user_id)
 
     user = get_user_by_id(connection, user_id)
@@ -353,7 +350,8 @@ def bump_token_version(connection: sqlite3.Connection, *, user_id: int) -> AppUs
         )
         if cursor.rowcount == 0:
             return None
-    return get_user_by_id(connection, user_id)
+        connection.execute("DELETE FROM refresh_tokens WHERE user_id = ?", (user_id,))
+    return get_auth_user_by_id(connection, user_id)
 
 
 def create_telegram_link_code(
@@ -491,7 +489,8 @@ def link_telegram_account(
                 (user_id, category["type"], category["name"]),
             ).fetchone()
             if owner_category is None:
-                cursor = connection.execute(
+                new_category_id = insert_returning_id(
+                    connection,
                     """
                     INSERT INTO categories (user_id, type, name, aliases, is_default)
                     VALUES (?, ?, ?, ?, ?)
@@ -504,7 +503,6 @@ def link_telegram_account(
                         category["is_default"],
                     ),
                 )
-                new_category_id = cursor.lastrowid
             else:
                 new_category_id = owner_category["id"]
             connection.execute(

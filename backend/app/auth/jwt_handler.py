@@ -88,14 +88,17 @@ def create_refresh_token(
     expires_delta: timedelta | None = None,
     *,
     token_version: int = 0,
+    jti: str | None = None,
 ) -> str:
     """Create a long-lived signed refresh token."""
 
     settings = get_settings()
+    extra_claims = {"jti": jti} if jti else None
     return _encode_token(
         subject,
         REFRESH_TOKEN_TYPE,
         expires_delta or timedelta(days=settings.refresh_token_expire_days),
+        extra_claims=extra_claims,
         token_version=token_version,
     )
 

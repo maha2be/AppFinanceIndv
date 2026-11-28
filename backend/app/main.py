@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
+import time
+import uuid
 from contextlib import asynccontextmanager, suppress
 from typing import AsyncGenerator
 
@@ -28,10 +31,18 @@ from .routes.transactions import router as transactions_router
 from .scheduler import recurring_scheduler_loop
 
 logger = logging.getLogger(__name__)
+_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+
+
+def _resolve_request_id(request: Request) -> str:
+    candidate = request.headers.get("X-Request-ID", "").strip()
+    if candidate and _REQUEST_ID_RE.match(candidate):
+        return candidate
+    return uuid.uuid4().hex
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
-    """Build the FastAPI application, applying migrations on startup."""
+    """Build the FastAPI application, optionally applying migrations on startup."""
 
     resolved_settings = settings or get_settings()
 
@@ -39,21 +50,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
         # Re-read settings at startup so tests and deployments can override the
         # database path without rebuilding the application object.
-        settings = get_settings()
-        connection = open_database(settings.database_path, url=settings.database_url)
-        try:
-            version = run_migrations(connection)
-            logger.info("Database schema ready at version %s", version)
-        finally:
-            connection.close()
+        runtime_settings = get_settings()
+        if runtime_settings.run_migrations_on_startup:
+            connection = open_database(
+                runtime_settings.database_path,
+                url=runtime_settings.migration_database_url,
+                check_same_thread=False,
+            )
+            try:
+                version = run_migrations(connection)
+                logger.info("Database schema ready at version %s", version)
+            finally:
+                connection.close()
+        else:
+            logger.info("Startup migrations disabled (RUN_MIGRATIONS_ON_STARTUP=0)")
 
         scheduler_task: asyncio.Task[None] | None = None
-        if settings.recurring_scheduler_enabled:
+        if runtime_settings.recurring_scheduler_enabled:
             scheduler_task = asyncio.create_task(
                 recurring_scheduler_loop(
-                    settings.database_path,
-                    settings.recurring_scheduler_interval_seconds,
-                    database_url=settings.database_url,
+                    runtime_settings.database_path,
+                    runtime_settings.recurring_scheduler_interval_seconds,
+                    database_url=runtime_settings.database_url,
                 )
             )
             logger.info("Recurring transaction scheduler started")
@@ -67,9 +85,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 scheduler_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await scheduler_task
-            # Tutup pool PostgreSQL secara eksplisit. Tanpa ini, restart lewat
-            # systemd meninggalkan koneksi menggantung di sisi Supabase sampai
-            # server memutusnya sendiri.
+            # Close PostgreSQL pool explicitly so restarts do not leave idle
+            # connections hanging on Supabase until server-side idle timeout.
             close_pools()
 
     application = FastAPI(
@@ -94,6 +111,35 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    @application.middleware("http")
+    async def request_context_middleware(request: Request, call_next):
+        request_id = _resolve_request_id(request)
+        request.state.request_id = request_id
+        started = time.perf_counter()
+        try:
+            response = await call_next(request)
+        except Exception:
+            duration_ms = round((time.perf_counter() - started) * 1000, 2)
+            logger.exception(
+                "request_failed request_id=%s method=%s path=%s duration_ms=%s",
+                request_id,
+                request.method,
+                request.url.path,
+                duration_ms,
+            )
+            raise
+        duration_ms = round((time.perf_counter() - started) * 1000, 2)
+        response.headers["X-Request-ID"] = request_id
+        logger.info(
+            "request_complete request_id=%s method=%s path=%s status=%s duration_ms=%s",
+            request_id,
+            request.method,
+            request.url.path,
+            response.status_code,
+            duration_ms,
+        )
+        return response
 
     @application.exception_handler(ApiError)
     async def handle_api_error(_request: Request, exc: ApiError) -> JSONResponse:
@@ -125,6 +171,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not resolved_settings.is_production:
             info["docs_url"] = "/docs"
         return info
+
+    @application.get("/health", tags=["Health"])
+    def readiness_check() -> dict[str, str]:
+        """Verify database readiness for uptime probes and deploy smoke checks."""
+
+        runtime_settings = get_settings()
+        connection = None
+        try:
+            connection = open_database(
+                runtime_settings.database_path,
+                url=runtime_settings.database_url,
+                check_same_thread=False,
+            )
+            connection.execute("SELECT 1").fetchone()
+        except Exception as exc:
+            logger.warning("Readiness database check failed: %s", exc)
+            raise ApiError(
+                status_code=503,
+                detail="Database is unavailable.",
+                error_code="database_unavailable",
+            ) from exc
+        finally:
+            if connection is not None:
+                connection.close()
+        return {"status": "healthy", "database": "ok"}
 
     return application
 

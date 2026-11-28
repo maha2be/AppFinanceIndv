@@ -9,7 +9,7 @@ import secrets
 import sqlite3
 import time
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Request
 
 from finance_core.db.account_security import (
     consume_reset_request,
@@ -34,6 +34,7 @@ from ..auth.rate_limit import (
     reset_password_limiter,
 )
 from ..config import Settings, get_settings
+from ..errors import ApiError
 from ..models.schemas import (
     ChangePasswordRequest,
     DeleteAccountRequest,
@@ -53,8 +54,11 @@ INVALID_CODE = "Reset code is invalid or expired. Request a new code."
 
 def _throttle(limiter: SlidingWindowLimiter, key: str) -> None:
     if limiter.is_blocked(key):
-        raise HTTPException(
-            429, "Too many attempts. Try again in 15 minutes.", headers={"Retry-After": "900"}
+        raise ApiError(
+            status_code=429,
+            detail="Too many attempts. Try again in 15 minutes.",
+            error_code="rate_limited",
+            headers={"Retry-After": "900"},
         )
     limiter.register_failure(key)
 
@@ -91,7 +95,11 @@ def _deliver_reset(email: str, code: str, request_id: str, settings: Settings) -
 def _locked_current(db: sqlite3.Connection, snapshot: AppUser) -> AppUser:
     user = lock_user(db, snapshot.id)
     if user is None or user.token_version != snapshot.token_version:
-        raise HTTPException(401, "Session is no longer valid. Sign in again.")
+        raise ApiError(
+            status_code=401,
+            detail="Session is no longer valid. Sign in again.",
+            error_code="token_revoked",
+        )
     return user
 
 
@@ -106,20 +114,40 @@ def change_password(
 
     _throttle(account_action_limiter, f"account:{client_ip(request)}:{current_user.id}")
     if not current_user.password_hash:
-        raise HTTPException(409, "This account uses Google. Manage its password with Google.")
+        raise ApiError(
+            status_code=409,
+            detail="This account uses Google. Manage its password with Google.",
+            error_code="google_managed_account",
+        )
     if not verify_password(payload.current_password, current_user.password_hash):
-        raise HTTPException(401, "Current password is incorrect.")
+        raise ApiError(
+            status_code=401,
+            detail="Current password is incorrect.",
+            error_code="invalid_password",
+        )
     if verify_password(payload.new_password, current_user.password_hash):
-        raise HTTPException(400, "Choose a different new password.")
+        raise ApiError(
+            status_code=400,
+            detail="Choose a different new password.",
+            error_code="same_password",
+        )
     password_hash = hash_password(payload.new_password)
     with transaction(db):
         user = _locked_current(db, current_user)
         if user.password_hash != current_user.password_hash:
-            raise HTTPException(401, "Session is no longer valid. Sign in again.")
+            raise ApiError(
+                status_code=401,
+                detail="Session is no longer valid. Sign in again.",
+                error_code="token_revoked",
+            )
         updated = replace_password(db, user.id, password_hash)
         if updated is None:
-            raise HTTPException(401, "Account no longer exists.")
-    return _build_token_response(updated)
+            raise ApiError(
+                status_code=401,
+                detail="Account no longer exists.",
+                error_code="account_not_found",
+            )
+    return _build_token_response(updated, db=db)
 
 
 @router.post("/forgot-password", response_model=ForgotPasswordResponse)
@@ -134,7 +162,11 @@ def forgot_password(
     _throttle(forgot_password_limiter, f"forgot:{client_ip(request)}")
     settings = get_settings()
     if not smtp_is_configured(settings):
-        raise HTTPException(503, "Password recovery email is not configured. Try again later.")
+        raise ApiError(
+            status_code=503,
+            detail="Password recovery email is not configured. Try again later.",
+            error_code="recovery_unavailable",
+        )
     email = str(payload.email).strip().lower()
     email_key = hmac.new(settings.secret_key.encode(), email.encode(), hashlib.sha256).hexdigest()
     _throttle(forgot_password_email_limiter, f"forgot-email:{email_key}")
@@ -166,7 +198,11 @@ def reset_password(
     now = int(time.time())
     row = get_reset_request(db, payload.request_id)
     if row is None or row["expires_at"] <= now or row["attempts"] >= 5:
-        raise HTTPException(400, INVALID_CODE)
+        raise ApiError(
+            status_code=400,
+            detail=INVALID_CODE,
+            error_code="invalid_reset_code",
+        )
     digest = _code_digest(payload.request_id, payload.code, settings)
     # Reject random IDs and incorrect codes without expensive bcrypt work.
     # The locked consumption below rechecks state and persists wrong guesses.
@@ -185,7 +221,11 @@ def reset_password(
         )
     # Reject after commit, otherwise get_db would roll back the guess budget.
     if not accepted:
-        raise HTTPException(400, INVALID_CODE)
+        raise ApiError(
+            status_code=400,
+            detail=INVALID_CODE,
+            error_code="invalid_reset_code",
+        )
     return MessageResponse(message="Password reset. Sign in with your new password.")
 
 
@@ -202,25 +242,53 @@ def delete_account(
     if current_user.password_hash and (
         not payload.password or not verify_password(payload.password, current_user.password_hash)
     ):
-        raise HTTPException(401, "Password is incorrect.")
+        raise ApiError(
+            status_code=401,
+            detail="Password is incorrect.",
+            error_code="invalid_password",
+        )
     identity = None
     if not current_user.has_password:
         if not payload.id_token:
-            raise HTTPException(401, "Verify your Google account again before deleting.")
+            raise ApiError(
+                status_code=401,
+                detail="Verify your Google account again before deleting.",
+                error_code="google_reauth_required",
+            )
         try:
             identity = verify_google_id_token(payload.id_token)
         except GoogleTokenError:
-            raise HTTPException(401, "Google verification failed.") from None
+            raise ApiError(
+                status_code=401,
+                detail="Google verification failed.",
+                error_code="google_token_invalid",
+            ) from None
         except GoogleUnavailable:
-            raise HTTPException(503, "Google verification is unavailable. Try again later.") from None
+            raise ApiError(
+                status_code=503,
+                detail="Google verification is unavailable. Try again later.",
+                error_code="google_unavailable",
+            ) from None
         now = int(time.time())
         if identity.issued_at is None or not now - 300 <= identity.issued_at <= now + 60:
-            raise HTTPException(401, "Google verification is too old. Verify again.")
+            raise ApiError(
+                status_code=401,
+                detail="Google verification is too old. Verify again.",
+                error_code="google_verification_expired",
+            )
     with transaction(db):
         user = _locked_current(db, current_user)
         if user.password_hash:
             if user.password_hash != current_user.password_hash:
-                raise HTTPException(401, "Session is no longer valid. Sign in again.")
+                raise ApiError(
+                    status_code=401,
+                    detail="Session is no longer valid. Sign in again.",
+                    error_code="token_revoked",
+                )
         elif identity is None or not user.google_sub or identity.subject != user.google_sub:
-            raise HTTPException(401, "Google account does not match this account.")
+            raise ApiError(
+                status_code=401,
+                detail="Google account does not match this account.",
+                error_code="google_account_mismatch",
+            )
         db.execute("DELETE FROM users WHERE id = ?", (user.id,))

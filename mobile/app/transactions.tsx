@@ -23,13 +23,13 @@ import { transactionApi } from '../services/transactions';
 import { categoryApi } from '../services/categories';
 import { describeApiError } from '../services/auth';
 import { Screen } from '../components/ui/Screen';
-import { Sheet } from '../components/ui/Sheet';
 import { EmptyState } from '../components/ui/EmptyState';
 import { ErrorState } from '../components/ui/ErrorState';
 import { SkeletonRows } from '../components/ui/Skeleton';
 import { TransactionCard } from '../components/TransactionCard';
 import { TransactionPagination } from '../components/transactions/TransactionPagination';
 import { TransactionFilters } from '../components/transactions/TransactionFilters';
+import { TransactionSortSheet } from '../components/transactions/TransactionSortSheet';
 
 const TextInput = (RN.TextInput ?? 'TextInput') as typeof RN.TextInput;
 const RefreshControl = (RN.RefreshControl ?? 'RefreshControl') as typeof RN.RefreshControl;
@@ -94,13 +94,10 @@ export interface TransactionsScreenProps {
 }
 
 export default function TransactionsScreen(props: TransactionsScreenProps = {}) {
-  const routeParams =
-    typeof ExpoRouter.useLocalSearchParams === 'function'
-      ? ExpoRouter.useLocalSearchParams<{
-          start_date?: string | string[];
-          end_date?: string | string[];
-        }>()
-      : {};
+  const routeParams = ExpoRouter.useLocalSearchParams<{
+    start_date?: string | string[];
+    end_date?: string | string[];
+  }>();
 
   const rawStartDate = routeParams?.start_date ?? props?.start_date;
   const rawEndDate = routeParams?.end_date ?? props?.end_date;
@@ -166,9 +163,6 @@ export default function TransactionsScreen(props: TransactionsScreenProps = {}) 
   }, [clearDebounce]);
 
   const loadCategories = useCallback(async () => {
-    if (typeof categoryApi?.getCategories !== 'function') {
-      return;
-    }
     const gen = ++categoryGenRef.current;
     setLoadingCategories(true);
     setCategoryError(null);
@@ -795,47 +789,12 @@ export default function TransactionsScreen(props: TransactionsScreenProps = {}) 
         onClose={() => setFilterSheetOpen(false)}
       />
 
-      {sortSheetOpen ? (
-        <Sheet
-          visible={sortSheetOpen}
-          onClose={() => setSortSheetOpen(false)}
-          title="Urutkan transaksi"
-        >
-          <View style={styles.sortList}>
-            {SORT_OPTIONS.map((option) => {
-              const selected = sort === option.key;
-              return (
-                <Pressable
-                  key={option.key}
-                  testID={`sort-${option.key}`}
-                  onPress={() => handleSelectSort(option.key)}
-                  disabled={false}
-                  accessibilityRole="button"
-                  accessibilityLabel={option.label}
-                  accessibilityState={{ selected }}
-                  style={({ pressed }) => [
-                    styles.sortOption,
-                    selected && styles.sortOptionSelected,
-                    pressed ? styles.pressed : null,
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.sortOptionText,
-                      selected && styles.sortOptionTextSelected,
-                    ]}
-                  >
-                    {option.label}
-                  </Text>
-                  {selected ? (
-                    <Ionicons name="checkmark" size={18} color={colors.ink} />
-                  ) : null}
-                </Pressable>
-              );
-            })}
-          </View>
-        </Sheet>
-      ) : null}
+      <TransactionSortSheet
+        visible={sortSheetOpen}
+        sort={sort}
+        onSelect={handleSelectSort}
+        onClose={() => setSortSheetOpen(false)}
+      />
     </Screen>
   );
 }

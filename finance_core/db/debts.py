@@ -8,7 +8,7 @@ from datetime import date as date_value
 from datetime import timedelta
 from typing import Optional
 
-from .connection import is_postgres
+from .connection import insert_returning_id, is_postgres
 from .transactions import delete_transaction, update_transaction
 
 
@@ -88,14 +88,14 @@ def create_debt(
 ) -> Debt:
     """Create a new debt/receivable record."""
     connection.row_factory = sqlite3.Row
-    cursor = connection.execute(
+    debt_id = insert_returning_id(
+        connection,
         """
         INSERT INTO debts (user_id, type, person_name, total_amount, note, due_date, cash_synced)
         VALUES (?, ?, ?, ?, ?, ?, ?)
         """,
         (user_id, type, person_name, total_amount, note, due_date, 1 if cash_synced else 0),
     )
-    debt_id = cursor.lastrowid
     debt = get_debt_by_id(connection, user_id=user_id, debt_id=debt_id)
     if debt is None:
         raise RuntimeError("Failed to create debt record")
@@ -406,16 +406,14 @@ def create_debt_payment(
     if amount > remaining:
         raise ValueError("Nominal pembayaran melebihi sisa hutang/piutang.")
 
-    cursor = connection.execute(
+    payment_id = insert_returning_id(
+        connection,
         """
         INSERT INTO debt_payments (debt_id, amount, note, payment_date)
         VALUES (?, ?, ?, ?)
         """,
         (debt_id, amount, note, payment_date),
     )
-    # Read immediately after INSERT so PostgreSQL's lastval() cannot drift if
-    # subsequent statements ever touch another sequence.
-    payment_id = cursor.lastrowid
 
     # Update paid_amount on the debt
     new_paid = debt.paid_amount + amount

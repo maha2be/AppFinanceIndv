@@ -1,4 +1,5 @@
 import { api } from './api';
+import { CACHE_KEYS, invalidateCache } from './queryCache';
 import { Debt, DebtPayment, DebtSummary, DebtType, DebtStatus } from '../types';
 
 export const debtApi = {
@@ -31,6 +32,13 @@ export const debtApi = {
     sync_cash?: boolean;
   }): Promise<Debt> {
     const res = await api.post<Debt>('/api/debts', payload);
+    invalidateCache([
+      CACHE_KEYS.debtsPrefix,
+      CACHE_KEYS.dashboardPrefix,
+      CACHE_KEYS.reportsPrefix,
+      CACHE_KEYS.cashFlowPrefix,
+      CACHE_KEYS.transactionsPrefix,
+    ]);
     return res.data;
   },
 
@@ -45,11 +53,25 @@ export const debtApi = {
     }
   ): Promise<Debt> {
     const res = await api.put<Debt>(`/api/debts/${id}`, payload);
+    invalidateCache([
+      CACHE_KEYS.debtsPrefix,
+      CACHE_KEYS.dashboardPrefix,
+      CACHE_KEYS.reportsPrefix,
+      CACHE_KEYS.cashFlowPrefix,
+      CACHE_KEYS.transactionsPrefix,
+    ]);
     return res.data;
   },
 
   async deleteDebt(id: number): Promise<void> {
     await api.delete(`/api/debts/${id}`);
+    invalidateCache([
+      CACHE_KEYS.debtsPrefix,
+      CACHE_KEYS.dashboardPrefix,
+      CACHE_KEYS.reportsPrefix,
+      CACHE_KEYS.cashFlowPrefix,
+      CACHE_KEYS.transactionsPrefix,
+    ]);
   },
 
   async addPayment(
@@ -61,6 +83,13 @@ export const debtApi = {
     }
   ): Promise<DebtPayment> {
     const res = await api.post<DebtPayment>(`/api/debts/${debtId}/payments`, payload);
+    invalidateCache([
+      CACHE_KEYS.debtsPrefix,
+      CACHE_KEYS.dashboardPrefix,
+      CACHE_KEYS.reportsPrefix,
+      CACHE_KEYS.cashFlowPrefix,
+      CACHE_KEYS.transactionsPrefix,
+    ]);
     return res.data;
   },
 

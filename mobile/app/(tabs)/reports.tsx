@@ -23,6 +23,7 @@ import { TutorialTarget } from '../../components/tutorial/TutorialTarget';
 import { reportApi } from '../../services/reports';
 import { budgetApi } from '../../services/budgets';
 import { transactionApi } from '../../services/transactions';
+import { CACHE_KEYS, fetchWithCache, getCachedEntry } from '../../services/queryCache';
 import { describeApiError } from '../../services/auth';
 import { formatRupiah } from '../../utils/formatRupiah';
 import { budgetStatusLabel, clampedBudgetPercent } from '../../utils/budgets';
@@ -56,39 +57,50 @@ export default function ReportsScreen() {
     };
   }, []);
 
-  const fetchReport = useCallback(async () => {
+  const fetchReport = useCallback(async (force: boolean = true) => {
+    const warmReport = getCachedEntry<PeriodReport>(CACHE_KEYS.reportsPeriod(period));
+    if (warmReport && mountedRef.current) {
+      setReport(warmReport.data);
+    }
     const seq = ++requestSeqRef.current;
     try {
-      let reportData: PeriodReport;
-      if (period === 'daily') {
-        reportData = await reportApi.getDailyReport();
-      } else if (period === 'weekly') {
-        reportData = await reportApi.getWeeklyReport();
-      } else {
-        reportData = await reportApi.getMonthlyReport();
-      }
+      const reportFetcher =
+        period === 'daily'
+          ? () => reportApi.getDailyReport()
+          : period === 'weekly'
+            ? () => reportApi.getWeeklyReport()
+            : () => reportApi.getMonthlyReport();
+      const reportData = await fetchWithCache(
+        CACHE_KEYS.reportsPeriod(period),
+        reportFetcher,
+        { force }
+      );
       if (!mountedRef.current || seq !== requestSeqRef.current) {
         return;
       }
       setReport(reportData);
 
-      const fetchCashFlow =
-        typeof reportApi.getCashFlowReport === 'function'
-          ? reportApi.getCashFlowReport({ period })
-          : Promise.resolve<CashFlowReport | null>(null);
-      const fetchBudgets =
-        typeof budgetApi?.getOverview === 'function'
-          ? budgetApi.getOverview()
-          : Promise.resolve<BudgetOverview | null>(null);
-
       const [txs, cfResult, budgetResult] = await Promise.all([
-        transactionApi.getTransactions({
-          start_date: reportData.start_date,
-          end_date: reportData.end_date,
-          limit: 10,
-        }),
-        fetchCashFlow.catch(() => null),
-        fetchBudgets.catch(() => null),
+        fetchWithCache(
+          CACHE_KEYS.reportsRecent(period),
+          () =>
+            transactionApi.getTransactions({
+              start_date: reportData.start_date,
+              end_date: reportData.end_date,
+              limit: 10,
+            }),
+          { force }
+        ),
+        fetchWithCache(
+          CACHE_KEYS.cashFlow(period),
+          () => reportApi.getCashFlowReport({ period }),
+          { force }
+        ).catch(() => null),
+        fetchWithCache(
+          CACHE_KEYS.budgetsOverview(),
+          () => budgetApi.getOverview(),
+          { force }
+        ).catch(() => null),
       ]);
       if (!mountedRef.current || seq !== requestSeqRef.current) {
         return;
@@ -107,13 +119,13 @@ export default function ReportsScreen() {
 
   useFocusEffect(
     useCallback(() => {
-      fetchReport();
+      fetchReport(true);
     }, [fetchReport])
   );
 
   const onRefresh = async () => {
     setRefreshing(true);
-    await fetchReport();
+    await fetchReport(true);
     setRefreshing(false);
   };
 

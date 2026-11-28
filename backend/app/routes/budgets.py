@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Query, status
 
 from finance_core.db.budgets import delete_budget, get_budget_overview, upsert_budget
 from finance_core.db.connection import transaction
@@ -13,6 +13,7 @@ from finance_core.db.users import AppUser
 from finance_core.timezones import today_in
 
 from ..auth.dependencies import get_current_user, get_db
+from ..errors import ApiError
 from ..models.schemas import (
     BudgetOverviewResponse,
     BudgetProgressResponse,
@@ -80,9 +81,10 @@ def save_budget(
                 alert_threshold=payload.alert_threshold,
             )
     except ValueError as error:
-        raise HTTPException(
+        raise ApiError(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(error),
+            error_code="budget_invalid",
         ) from error
 
     return BudgetResponse.model_validate(budget)
@@ -99,7 +101,8 @@ def remove_budget(
     with transaction(db):
         deleted = delete_budget(db, user_id=current_user.id, budget_id=budget_id)
     if not deleted:
-        raise HTTPException(
+        raise ApiError(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Anggaran tidak ditemukan.",
+            error_code="budget_not_found",
         )

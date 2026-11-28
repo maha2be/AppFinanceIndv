@@ -7,8 +7,8 @@ import uuid
 from dataclasses import dataclass
 from typing import Optional
 
-from ..services.transaction_service import find_or_create_category
-from .connection import is_postgres
+from .categories import find_or_create_category
+from .connection import insert_returning_id, is_postgres
 from .transactions import Transaction, create_transaction
 
 _UNSET = object()
@@ -257,14 +257,14 @@ def create_shopping_list(
         raise ValueError("Target budget harus lebih dari 0.")
 
     connection.row_factory = sqlite3.Row
-    cursor = connection.execute(
+    list_id = insert_returning_id(
+        connection,
         """
         INSERT INTO shopping_lists (user_id, title, budget_amount, notes)
         VALUES (?, ?, ?, ?)
         """,
         (user_id, cleaned_title, budget_amount, cleaned_notes),
     )
-    list_id = int(cursor.lastrowid)
 
     if items:
         for index, raw_item in enumerate(items):
@@ -410,7 +410,8 @@ def add_shopping_list_item(
         position = int(max_row[0]) + 1
 
     connection.row_factory = sqlite3.Row
-    cursor = connection.execute(
+    item_id = insert_returning_id(
+        connection,
         """
         INSERT INTO shopping_list_items
             (list_id, user_id, group_name, name, price, is_checked, position)
@@ -418,7 +419,6 @@ def add_shopping_list_item(
         """,
         (list_id, user_id, cleaned_group, cleaned_name, price, 1 if is_checked else 0, position),
     )
-    item_id = int(cursor.lastrowid)
     connection.execute(
         "UPDATE shopping_lists SET updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?",
         (list_id, user_id),

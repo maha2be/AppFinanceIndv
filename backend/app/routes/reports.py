@@ -8,20 +8,18 @@ from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, Query, status
 
-from finance_core.db.transactions import list_transactions_in_range
-from finance_core.db.users import AppUser
-from finance_core.reports.aggregator import (
-    aggregate_by_category,
-    aggregate_cash_flow,
-    aggregate_daily_series,
-    aggregate_investments,
-    aggregate_transactions,
-)
-from finance_core.reports.date_ranges import (
+from finance_core.date_ranges import (
     DateRange,
     month_range,
     today_range,
     week_range,
+)
+from finance_core.db.users import AppUser
+from finance_core.services.report_service import (
+    build_cash_flow_comparison,
+    build_category_breakdown_data,
+    build_investment_report_data,
+    build_period_report_data,
 )
 from finance_core.timezones import today_in
 
@@ -57,6 +55,13 @@ _MONTH_NAMES_ID = (
 )
 
 
+def _to_category_items(items) -> list[CategoryTotalItem]:
+    return [
+        CategoryTotalItem(name=item.name, amount=item.amount, percentage=item.percentage)
+        for item in items
+    ]
+
+
 def _build_period_report(
     db: sqlite3.Connection,
     user: AppUser,
@@ -67,47 +72,23 @@ def _build_period_report(
 ) -> PeriodReportResponse:
     """Aggregate one date range into a period report."""
 
-    start = date_range.start_date.isoformat()
-    end = date_range.end_date.isoformat()
-    transactions = list_transactions_in_range(
+    summary, timeline = build_period_report_data(
         db,
         user_id=user.id,
-        start_date=start,
-        end_date=end,
+        date_range=date_range,
+        timeline_range=timeline_range,
     )
-    summary = aggregate_transactions(transactions)
-
-    series_range = timeline_range or date_range
-    series_transactions = (
-        transactions
-        if series_range == date_range
-        else list_transactions_in_range(
-            db,
-            user_id=user.id,
-            start_date=series_range.start_date.isoformat(),
-            end_date=series_range.end_date.isoformat(),
-        )
-    )
-    timeline = aggregate_daily_series(
-        series_transactions,
-        start_date=series_range.start_date,
-        end_date=series_range.end_date,
-    )
-
     return PeriodReportResponse(
         title=title,
-        start_date=start,
-        end_date=end,
+        start_date=date_range.start_date.isoformat(),
+        end_date=date_range.end_date.isoformat(),
         total_income=summary.total_income,
         total_expense=summary.total_expense,
         total_investment=summary.total_investment,
         net=summary.net,
         average_expense=summary.average_expense,
         investment_percentage=summary.investment_percentage,
-        top_expense_categories=[
-            CategoryTotalItem(name=item.name, amount=item.amount, percentage=item.percentage)
-            for item in summary.top_expense_categories
-        ],
+        top_expense_categories=_to_category_items(summary.top_expense_categories),
         timeline=[
             DailyFlowPointItem(
                 date=point.date,
@@ -216,25 +197,17 @@ def get_category_breakdown(
     """Get category breakdown with amounts and percentages for pie charts."""
 
     start, end = _resolve_validated_range(current_user, start_date, end_date)
-
-    transactions = list_transactions_in_range(
+    items, total = build_category_breakdown_data(
         db,
         user_id=current_user.id,
+        category_type=type,
         start_date=start,
         end_date=end,
     )
-    items, total = aggregate_by_category(
-        transactions,
-        category_type=type,
-    )
-
     return CategoryBreakdownResponse(
         title=f"Breakdown Kategori {type.capitalize()}",
         type=type,
-        categories=[
-            CategoryTotalItem(name=item.name, amount=item.amount, percentage=item.percentage)
-            for item in items
-        ],
+        categories=_to_category_items(items),
         total_amount=total,
     )
 
@@ -249,38 +222,19 @@ def get_investment_report(
     """Get investment allocations by asset and type."""
 
     start, end = _resolve_validated_range(current_user, start_date, end_date)
-
-    transactions = list_transactions_in_range(
+    by_type, by_asset, total_investment, investment_percentage = build_investment_report_data(
         db,
         user_id=current_user.id,
         start_date=start,
         end_date=end,
     )
-    by_type, by_asset, total_investment = aggregate_investments(transactions)
-    total_income = sum(item.amount for item in transactions if item.type == "income")
-    investment_percentage = (
-        round(total_investment / total_income * 100, 2) if total_income > 0 else 0.0
-    )
-
     return InvestmentReportResponse(
         title="Laporan Alokasi Investasi",
         total_investment=total_investment,
         investment_percentage=investment_percentage,
-        by_type=[
-            CategoryTotalItem(name=item.name, amount=item.amount, percentage=item.percentage)
-            for item in by_type
-        ],
-        by_asset=[
-            CategoryTotalItem(name=item.name, amount=item.amount, percentage=item.percentage)
-            for item in by_asset
-        ],
+        by_type=_to_category_items(by_type),
+        by_asset=_to_category_items(by_asset),
     )
-
-
-def _pct_delta(current: int, previous: int) -> float | None:
-    if previous <= 0:
-        return None
-    return round(((current - previous) / previous) * 100, 1)
 
 
 @router.get("/cash-flow", response_model=CashFlowReportResponse)
@@ -330,21 +284,15 @@ def get_cash_flow_report(
         title = f"Arus Kas {_MONTH_NAMES_ID[target_month - 1]} {target_year}"
         previous_title = f"{_MONTH_NAMES_ID[prev_anchor.month - 1]} {prev_anchor.year}"
 
-    current_txs = list_transactions_in_range(
+    report = build_cash_flow_comparison(
         db,
         user_id=current_user.id,
-        start_date=current_range.start_date.isoformat(),
-        end_date=current_range.end_date.isoformat(),
+        current_range=current_range,
+        previous_range=prev_range,
     )
-    prev_txs = list_transactions_in_range(
-        db,
-        user_id=current_user.id,
-        start_date=prev_range.start_date.isoformat(),
-        end_date=prev_range.end_date.isoformat(),
-    )
-
-    current_cf = aggregate_cash_flow(current_txs)
-    prev_cf = aggregate_cash_flow(prev_txs)
+    current_cf = report.current
+    prev_cf = report.previous
+    comparison = report.comparison
 
     return CashFlowReportResponse(
         title=title,
@@ -364,14 +312,8 @@ def get_cash_flow_report(
             financing_net=current_cf.financing_net,
             net_cash_flow=current_cf.net_cash_flow,
             saving_rate_pct=current_cf.saving_rate_pct,
-            operating_income_breakdown=[
-                CategoryTotalItem(name=item.name, amount=item.amount, percentage=item.percentage)
-                for item in current_cf.operating_income_breakdown
-            ],
-            operating_expense_breakdown=[
-                CategoryTotalItem(name=item.name, amount=item.amount, percentage=item.percentage)
-                for item in current_cf.operating_expense_breakdown
-            ],
+            operating_income_breakdown=_to_category_items(current_cf.operating_income_breakdown),
+            operating_expense_breakdown=_to_category_items(current_cf.operating_expense_breakdown),
         ),
         previous=CashFlowSnapshotItem(
             operating_inflow=prev_cf.operating_inflow,
@@ -382,13 +324,9 @@ def get_cash_flow_report(
             net_cash_flow=prev_cf.net_cash_flow,
         ),
         comparison=CashFlowComparisonItem(
-            net_delta=current_cf.net_cash_flow - prev_cf.net_cash_flow,
-            operating_net_delta=current_cf.operating_net - prev_cf.operating_net,
-            operating_inflow_delta_pct=_pct_delta(
-                current_cf.operating_inflow, prev_cf.operating_inflow
-            ),
-            operating_outflow_delta_pct=_pct_delta(
-                current_cf.operating_outflow, prev_cf.operating_outflow
-            ),
+            net_delta=comparison.net_delta,
+            operating_net_delta=comparison.operating_net_delta,
+            operating_inflow_delta_pct=comparison.operating_inflow_delta_pct,
+            operating_outflow_delta_pct=comparison.operating_outflow_delta_pct,
         ),
     )

@@ -124,9 +124,10 @@ def test_bot_user_without_email_is_still_allowed(db) -> None:
 def test_postgres_migrations_take_an_advisory_lock() -> None:
     """The lock is what stops two workers from racing on DDL at startup."""
 
+    from finance_core.db.migrations import SCHEMA_VERSION
     from finance_core.db.postgres_schema import _POSTGRES_MIGRATIONS
 
-    assert sorted(_POSTGRES_MIGRATIONS) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    assert sorted(_POSTGRES_MIGRATIONS) == list(range(1, SCHEMA_VERSION + 1))
 
     import inspect
 

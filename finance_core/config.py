@@ -20,20 +20,34 @@ class CommonSettings:
 
     database_path: str = "bot04.sqlite3"
     database_url: str | None = None
+    direct_database_url: str | None = None
     timezone: str = "Asia/Jakarta"
     currency: str = "IDR"
     environment: str = "development"
     allow_sqlite_in_production: bool = False
+    run_migrations_on_startup: bool = True
 
     @property
     def is_production(self) -> bool:
         return self.environment.lower() == "production"
+
+    @property
+    def migration_database_url(self) -> str | None:
+        """Prefer direct/session Postgres URL for DDL when configured."""
+        return self.direct_database_url or self.database_url
 
 
 def env_value(name: str, default: str) -> str:
     """Read and normalize one environment value."""
 
     return os.getenv(name, default).strip()
+
+
+def env_bool(name: str, default: bool) -> bool:
+    """Read a boolean environment flag with a permissive set of false values."""
+
+    raw = env_value(name, "1" if default else "0").strip().lower()
+    return raw not in {"", "0", "false", "no", "off"}
 
 
 @lru_cache(maxsize=1)
@@ -55,10 +69,12 @@ def get_common_settings(*, load_dotenv_file: bool = True) -> CommonSettings:
     settings = CommonSettings(
         database_path=env_value("DATABASE_PATH", "bot04.sqlite3"),
         database_url=env_value("DATABASE_URL", "") or None,
+        direct_database_url=env_value("DIRECT_DATABASE_URL", "") or None,
         timezone=env_value("TIMEZONE", "Asia/Jakarta"),
         currency=env_value("CURRENCY", "IDR"),
         environment=env_value("ENVIRONMENT", "development"),
         allow_sqlite_in_production=env_value("ALLOW_SQLITE_IN_PRODUCTION", "0") == "1",
+        run_migrations_on_startup=env_bool("RUN_MIGRATIONS_ON_STARTUP", True),
     )
     _validate_settings(settings)
     return settings

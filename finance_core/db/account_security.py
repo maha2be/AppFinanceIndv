@@ -31,6 +31,7 @@ def replace_password(connection: Any, user_id: int, password_hash: str) -> AppUs
         (password_hash, user_id),
     )
     connection.execute("DELETE FROM password_reset_requests WHERE user_id = ?", (user_id,))
+    connection.execute("DELETE FROM refresh_tokens WHERE user_id = ?", (user_id,))
     return get_user_by_id(connection, user_id)
 
 

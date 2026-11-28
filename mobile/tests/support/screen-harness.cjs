@@ -240,7 +240,7 @@ function createHostComponents() {
   };
 }
 
-function loadTsModule(file, requireFor) {
+function loadTsModule(file, requireFor, options = {}) {
   const source = fs.readFileSync(file, 'utf8');
   const sandbox = {
     exports: {},
@@ -251,18 +251,31 @@ function loadTsModule(file, requireFor) {
     setTimeout,
     clearTimeout,
     setImmediate,
+    Date,
+    Math,
+    Promise,
+    Object,
+    Array,
+    Set,
+    Map,
+    JSON,
+    Number,
+    String,
+    Boolean,
     Error,
+    isFinite: Number.isFinite,
+    ...(options.h ? { h: options.h, Fragment: 'Fragment' } : {}),
   };
   sandbox.global = sandbox;
   sandbox.globalThis = sandbox;
   sandbox.require = requireFor;
-  const javascript = ts.transpileModule(source, {
-    compilerOptions: {
-      module: ts.ModuleKind.CommonJS,
-      target: ts.ScriptTarget.ES2020,
-      esModuleInterop: false,
-    },
-  }).outputText;
+  const compilerOptions = {
+    module: ts.ModuleKind.CommonJS,
+    target: ts.ScriptTarget.ES2020,
+    esModuleInterop: false,
+    ...(options.h ? { jsx: ts.JsxEmit.React, jsxFactory: 'h', jsxFragmentFactory: 'Fragment' } : {}),
+  };
+  const javascript = ts.transpileModule(source, { compilerOptions }).outputText;
   vm.runInNewContext(javascript, sandbox, { filename: file });
   return Object.keys(sandbox.module.exports).length
     ? sandbox.module.exports
@@ -331,8 +344,145 @@ function loadComponentModule(componentPath, options = {}) {
   );
 }
 
+function enrichServiceStubs(exported) {
+  if (!exported || typeof exported !== 'object') return exported;
+  const enriched = { ...exported };
+  if (enriched.reportApi && typeof enriched.reportApi === 'object') {
+    enriched.reportApi = {
+      getDailyReport: async () => ({
+        title: 'Laporan Harian',
+        start_date: '2026-01-01',
+        end_date: '2026-01-01',
+        total_income: 0,
+        total_expense: 0,
+        total_investment: 0,
+        net: 0,
+        average_expense: 0,
+        investment_percentage: 0,
+        top_expense_categories: [],
+      }),
+      getWeeklyReport: async () => ({
+        title: 'Laporan Mingguan',
+        start_date: '2026-01-01',
+        end_date: '2026-01-07',
+        total_income: 0,
+        total_expense: 0,
+        total_investment: 0,
+        net: 0,
+        average_expense: 0,
+        investment_percentage: 0,
+        top_expense_categories: [],
+      }),
+      getMonthlyReport: async () => ({
+        title: 'Laporan Bulanan',
+        start_date: '2026-01-01',
+        end_date: '2026-01-31',
+        total_income: 0,
+        total_expense: 0,
+        total_investment: 0,
+        net: 0,
+        average_expense: 0,
+        investment_percentage: 0,
+        top_expense_categories: [],
+      }),
+      getCategoryBreakdown: async () => ({ title: '', type: 'expense', categories: [], total_amount: 0 }),
+      getInvestmentReport: async () => ({
+        title: '',
+        total_investment: 0,
+        investment_percentage: 0,
+        by_type: [],
+        by_asset: [],
+      }),
+      getCashFlowReport: async () => null,
+      ...enriched.reportApi,
+    };
+  }
+  if (enriched.debtApi && typeof enriched.debtApi === 'object') {
+    enriched.debtApi = {
+      getDebts: async () => [],
+      getSummary: async () => ({
+        total_debt_active: 0,
+        total_receivable_active: 0,
+        debt_count_active: 0,
+        receivable_count_active: 0,
+        overdue_count: 0,
+      }),
+      ...enriched.debtApi,
+    };
+  }
+  if (enriched.budgetApi && typeof enriched.budgetApi === 'object') {
+    enriched.budgetApi = {
+      getOverview: async () => null,
+      upsert: async () => null,
+      remove: async () => {},
+      ...enriched.budgetApi,
+    };
+  }
+  return enriched;
+}
+
 function loadComponent(componentPath, modules, hooks, h, moduleFallback = [], exportName) {
   const file = path.join(mobileRoot, componentPath);
+  const componentDir = path.dirname(file);
+  const perHarnessCache = new Map();
+
+  // Map normalized target file paths for relative module stubs so nested hooks and
+  // extracted screen subcomponents see the same mocked services/themes/components.
+  const normalizedModulePaths = new Map();
+  for (const [spec, value] of Object.entries(modules || {})) {
+    if (spec.startsWith('.')) {
+      normalizedModulePaths.set(path.resolve(componentDir, spec), value);
+    }
+  }
+
+  function makeRequire(fromDir) {
+    return (name) => {
+      if (modules[name] !== undefined) return enrichServiceStubs(modules[name]);
+
+      const resolvedTarget = name.startsWith('.') ? path.resolve(fromDir, name) : null;
+      if (resolvedTarget && normalizedModulePaths.has(resolvedTarget)) {
+        return enrichServiceStubs(normalizedModulePaths.get(resolvedTarget));
+      }
+
+      for (const [matcher, value] of moduleFallback) {
+        if (matcher instanceof RegExp ? matcher.test(name) : name === matcher) {
+          return enrichServiceStubs(value);
+        }
+        if (resolvedTarget && matcher instanceof RegExp) {
+          const relFromRoot = `/${path.relative(mobileRoot, resolvedTarget).replace(/\\/g, '/')}`;
+          if (matcher.test(relFromRoot)) {
+            return enrichServiceStubs(value);
+          }
+        }
+      }
+
+      if (resolvedTarget && /[/\\]utils[/\\]/.test(resolvedTarget)) {
+        return loadMobileModule(name, fromDir);
+      }
+
+      if (name.startsWith('.')) {
+        const nestedFile = resolveMobileFile(fromDir, name);
+        if (nestedFile) {
+          const rel = path.relative(mobileRoot, nestedFile).replace(/\\/g, '/');
+          if (
+            rel === 'services/queryCache.ts' ||
+            rel.startsWith('hooks/') ||
+            /^components\/(?:home|settings|shopping|security|transactions)\//.test(rel)
+          ) {
+            if (perHarnessCache.has(nestedFile)) {
+              return perHarnessCache.get(nestedFile);
+            }
+            const loaded = loadTsModule(nestedFile, makeRequire(path.dirname(nestedFile)), { h });
+            perHarnessCache.set(nestedFile, loaded);
+            return loaded;
+          }
+        }
+      }
+
+      throw new Error(`Unexpected module in ${componentPath}: ${name}`);
+    };
+  }
+
   const source = fs.readFileSync(file, 'utf8');
   const javascript = ts.transpileModule(source, {
     compilerOptions: {
@@ -341,6 +491,7 @@ function loadComponent(componentPath, modules, hooks, h, moduleFallback = [], ex
       esModuleInterop: false,
       jsx: ts.JsxEmit.React,
       jsxFactory: 'h',
+      jsxFragmentFactory: 'Fragment',
     },
   }).outputText;
 
@@ -366,22 +517,12 @@ function loadComponent(componentPath, modules, hooks, h, moduleFallback = [], ex
     Boolean,
     Error,
     isFinite: Number.isFinite,
+    Fragment: 'Fragment',
   };
   sandbox.global = sandbox;
   sandbox.globalThis = sandbox;
   sandbox.h = h;
-  sandbox.require = (name) => {
-    if (modules[name] !== undefined) return modules[name];
-    for (const [matcher, value] of moduleFallback) {
-      if (matcher instanceof RegExp ? matcher.test(name) : name === matcher) {
-        return value;
-      }
-    }
-    if (/^\.\.?(?:\/\.\.)*\/utils\//.test(name)) {
-      return loadMobileModule(name, path.dirname(file));
-    }
-    throw new Error(`Unexpected module in ${componentPath}: ${name}`);
-  };
+  sandbox.require = makeRequire(componentDir);
 
   vm.runInNewContext(javascript, sandbox, { filename: file });
   const exported = Object.keys(sandbox.module.exports).length
@@ -585,10 +726,25 @@ function createHarness({ componentPath, modules, props = {}, mountProps, moduleF
     [/^(?:\.\.\/)+(?:components\/)?tutorial\/TutorialTarget$/, defaultTutorialTargetComponent],
     [/^(?:\.\.\/)+services\/tutorialTargets$/, defaultTutorialTargetsService],
     [/^(?:\.\.\/)+services\/budgets$/, defaultBudgetsService],
+    [/^(?:\.\.\/)+services\/categories$/, { categoryApi: { getCategories: async () => [] } }],
     [/^(?:\.\.\/)+utils\/budgets$/, defaultBudgetsUtils],
+    [/^(?:\.\.\/)+utils\/theme$/, {
+      Colors: tokenProxy(),
+      Fonts: tokenProxy(),
+      Radius: tokenProxy(),
+      Space: tokenProxy(),
+      Type: tokenProxy(),
+    }],
     [/^(?:\.\.\/)+components\/reports\/CashFlowStatementCard$/, defaultCashFlowCard],
     [/^(?:\.\.\/)+components\/ui\/Card$/, defaultCardComponent],
     [/^(?:\.\.\/)+components\/ui\/Progress$/, defaultProgressComponent],
+    [/^(?:\.\.\/)+components\/ui\/Screen$/, { Screen: host.ui.Screen }],
+    [/^(?:\.\.\/)+components\/ui\/Input$/, { Input: host.ui.Input }],
+    [/^(?:\.\.\/)+components\/ui\/Button$/, { Button: host.ui.Button }],
+    [/^(?:\.\.\/)+components\/ui\/Checkbox$/, { Checkbox: host.ui.Checkbox }],
+    [/^(?:\.\.\/)+components\/ui\/ErrorState$/, { ErrorState: host.ui.ErrorState }],
+    [/^(?:\.\.\/)+components\/ui\/Skeleton$/, { SkeletonRows: host.ui.SkeletonRows }],
+    [/^(?:\.\.\/)+components\/security\/PatternInput$/, { PatternInput: host.security.PatternInput }],
   ];
 
   const Component = loadComponent(

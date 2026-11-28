@@ -34,6 +34,7 @@ import { Amount } from '../../components/ui/Amount';
 import { ErrorState } from '../../components/ui/ErrorState';
 import { Skeleton, SkeletonRows } from '../../components/ui/Skeleton';
 import { FadeIn } from '../../components/ui/FadeIn';
+import { DerivedTransactionLockCard } from '../../components/transactions/TransactionDetailSections';
 
 export default function TransactionDetailScreen() {
   const params = useLocalSearchParams<{ id?: string | string[] }>();
@@ -406,47 +407,10 @@ export default function TransactionDetailScreen() {
           </FadeIn>
 
           {!editable && !deletable ? (
-            <FadeIn delay={60}>
-              <View style={styles.lockedBlock}>
-                <View style={styles.lockedHeader}>
-                  <Ionicons name="swap-horizontal-outline" size={18} color={colors.debt} />
-                  <Text style={styles.lockedTitle}>Terkait Hutang & Piutang</Text>
-                </View>
-                <Text style={styles.lockedBody}>
-                  Transaksi kas ini dibuat otomatis dari pencatatan atau pembayaran hutang/piutang.
-                  Untuk mengubah nominal atau menghapus catatan, kelola langsung melalui menu Hutang & Piutang.
-                </Text>
-
-                <View style={styles.readOnlyList}>
-                  <ReadOnlyRow
-                    label="Kategori"
-                    value={transaction.category_name || 'Tanpa kategori'}
-                    styles={styles}
-                  />
-                  <ReadOnlyRow
-                    label="Tanggal"
-                    value={formatDateIndo(transaction.transaction_date)}
-                    styles={styles}
-                  />
-                  {transaction.asset_name ? (
-                    <ReadOnlyRow label="Nama aset" value={transaction.asset_name} styles={styles} />
-                  ) : null}
-                  <ReadOnlyRow
-                    label="Catatan"
-                    value={transaction.note || 'Tidak ada catatan'}
-                    styles={styles}
-                    last
-                  />
-                </View>
-
-                <Button
-                  title="Buka Hutang & Piutang"
-                  variant="secondary"
-                  icon="open-outline"
-                  onPress={() => router.push('/debts')}
-                />
-              </View>
-            </FadeIn>
+            <DerivedTransactionLockCard
+              transaction={transaction}
+              onOpenDebts={() => router.push('/debts')}
+            />
           ) : (
             <FadeIn delay={60}>
               {formError ? (
@@ -596,25 +560,6 @@ export default function TransactionDetailScreen() {
         </>
       ) : null}
     </Screen>
-  );
-}
-
-function ReadOnlyRow({
-  label,
-  value,
-  last = false,
-  styles,
-}: {
-  label: string;
-  value: string;
-  last?: boolean;
-  styles: ReturnType<typeof useStyles>;
-}) {
-  return (
-    <View style={[styles.readOnlyRow, last && styles.readOnlyRowLast]}>
-      <Text style={styles.readOnlyLabel}>{label}</Text>
-      <Text style={styles.readOnlyValue}>{value}</Text>
-    </View>
   );
 }
 

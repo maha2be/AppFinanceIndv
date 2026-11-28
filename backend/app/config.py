@@ -13,10 +13,13 @@ MIN_PRODUCTION_SECRET_LENGTH = 32
 _SETTINGS_ENV_KEYS = (
     "DATABASE_PATH",
     "DATABASE_URL",
+    "DIRECT_DATABASE_URL",
     "TIMEZONE",
     "CURRENCY",
     "ENVIRONMENT",
     "ALLOW_SQLITE_IN_PRODUCTION",
+    "RUN_MIGRATIONS_ON_STARTUP",
+    "TRUSTED_PROXIES",
     "SECRET_KEY",
     "ALGORITHM",
     "ACCESS_TOKEN_EXPIRE_MINUTES",
@@ -32,9 +35,19 @@ _SETTINGS_ENV_KEYS = (
     "RECURRING_SCHEDULER_ENABLED",
     "RECURRING_SCHEDULER_INTERVAL_SECONDS",
 )
+DEFAULT_TRUSTED_PROXIES = frozenset({"127.0.0.1", "::1", "::ffff:127.0.0.1", "localhost"})
 _settings_lock = threading.Lock()
 _cached_env_snapshot: tuple[bool, tuple[str | None, ...]] | None = None
 _cached_settings: Settings | None = None
+
+
+def trusted_proxies_from_env() -> frozenset[str]:
+    """Return configured reverse-proxy peers, defaulting to localhost."""
+
+    raw = env_value("TRUSTED_PROXIES", "")
+    if not raw:
+        return DEFAULT_TRUSTED_PROXIES
+    return frozenset(item.strip() for item in raw.split(",") if item.strip())
 
 
 @dataclass(frozen=True)
@@ -47,10 +60,13 @@ class Settings:
     refresh_token_expire_days: int = 30
     database_path: str = "bot04.sqlite3"
     database_url: str | None = None
+    direct_database_url: str | None = None
     timezone: str = "Asia/Jakarta"
     currency: str = "IDR"
     cors_origins: tuple[str, ...] = field(default_factory=lambda: ("*",))
     environment: str = "development"
+    run_migrations_on_startup: bool = True
+    trusted_proxies: frozenset[str] = DEFAULT_TRUSTED_PROXIES
     google_web_client_id: str | None = None
     smtp_host: str = ""
     smtp_port: int = 587
@@ -70,6 +86,12 @@ class Settings:
         """Credentials cannot be combined with a wildcard CORS origin."""
 
         return "*" not in self.cors_origins
+
+    @property
+    def migration_database_url(self) -> str | None:
+        """Prefer direct/session Postgres URL for DDL migrations when set."""
+
+        return self.direct_database_url or self.database_url
 
 
 def _env_bool(name: str, default: bool) -> bool:
@@ -138,10 +160,13 @@ def get_settings(*, load_dotenv_file: bool = True) -> Settings:
         refresh_token_expire_days=int(env_value("REFRESH_TOKEN_EXPIRE_DAYS", "30")),
         database_path=common.database_path,
         database_url=common.database_url,
+        direct_database_url=common.direct_database_url,
         timezone=common.timezone,
         currency=common.currency,
         cors_origins=cors_origins,
         environment=environment,
+        run_migrations_on_startup=common.run_migrations_on_startup,
+        trusted_proxies=trusted_proxies_from_env(),
         google_web_client_id=env_value("GOOGLE_WEB_CLIENT_ID", "") or None,
         smtp_host=env_value("SMTP_HOST", ""),
         smtp_port=smtp_port,

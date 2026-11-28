@@ -398,6 +398,34 @@ def is_postgres(connection: Any) -> bool:
     return getattr(connection, "dialect", None) == "postgres"
 
 
+def insert_returning_id(
+    connection: Any,
+    sql: str,
+    params: Sequence[Any] | None = None,
+    *,
+    id_column: str = "id",
+) -> int:
+    """Insert a row and return its generated primary key without ``lastval()``.
+
+    PostgreSQL uses ``INSERT ... RETURNING <id_column>`` in a single round-trip;
+    SQLite uses ``cursor.lastrowid``.
+    """
+
+    if is_postgres(connection):
+        stripped = sql.rstrip().rstrip(";")
+        if "RETURNING" not in stripped.upper():
+            stripped = f"{stripped} RETURNING {id_column}"
+        row = connection.execute(stripped, params).fetchone()
+        if row is None:
+            raise RuntimeError("INSERT ... RETURNING yielded no row")
+        return int(row[0])
+
+    cursor = connection.execute(sql, () if params is None else params)
+    if cursor.lastrowid is None:
+        raise RuntimeError("INSERT yielded no lastrowid")
+    return int(cursor.lastrowid)
+
+
 _sqlite_tx_depths: dict[int, int] = {}
 _sqlite_tx_lock = threading.Lock()
 

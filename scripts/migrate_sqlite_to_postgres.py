@@ -140,6 +140,19 @@ TABLES: tuple[tuple[str, tuple[str, ...]], ...] = (
         "budgets",
         ("id", "user_id", "category_id", "amount", "alert_threshold", "created_at", "updated_at"),
     ),
+    (
+        "refresh_tokens",
+        (
+            "id",
+            "jti",
+            "user_id",
+            "token_version",
+            "expires_at",
+            "revoked_at",
+            "replaced_by_jti",
+            "created_at",
+        ),
+    ),
 )
 
 

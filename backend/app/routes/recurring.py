@@ -3,83 +3,25 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import date, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Query, status
 
-from finance_core.db.categories import category_belongs_to
 from finance_core.db.connection import transaction
-from finance_core.db.recurring import (
-    create_recurring,
-    delete_recurring,
-    get_recurring,
-    list_recurring,
-    update_recurring,
-)
+from finance_core.db.recurring import delete_recurring, list_recurring
 from finance_core.db.users import AppUser
-from finance_core.recurring import first_on_or_after, validate_schedule
-from finance_core.services.transaction_service import find_or_create_category
-from finance_core.timezones import today_in
+from finance_core.services.recurring_service import (
+    InvalidRecurringCategoryError,
+    create_recurring_schedule,
+    update_recurring_schedule,
+)
 
 from ..auth.dependencies import get_current_user, get_db
+from ..errors import ApiError
 from ..models.schemas import RecurringCreate, RecurringResponse, RecurringUpdate
 
 router = APIRouter(prefix="/api/recurring", tags=["Recurring Transactions"])
 
 NOT_FOUND_DETAIL = "Jadwal transaksi berulang tidak ditemukan."
-INVALID_CATEGORY_DETAIL = "Kategori tidak valid untuk transaksi ini."
-
-
-def _resolve_category(
-    db: sqlite3.Connection,
-    *,
-    user_id: int,
-    transaction_type: str,
-    category_id: int | None,
-    category_name: str | None,
-) -> int | None:
-    """Validate a category id or create a category by name."""
-
-    if category_id is not None:
-        if not category_belongs_to(
-            db,
-            user_id=user_id,
-            category_id=category_id,
-            category_type=transaction_type,
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=INVALID_CATEGORY_DETAIL,
-            )
-        return category_id
-
-    if category_name:
-        return find_or_create_category(
-            db,
-            user_id=user_id,
-            category_type=transaction_type,
-            category_name=category_name,
-        )
-    return None
-
-
-def _next_run_date(
-    *,
-    start_date: date,
-    last_run_date: str | None,
-    today: date,
-    frequency: str,
-    day_of_week: int | None,
-    day_of_month: int | None,
-) -> date:
-    """Pick the next occurrence without replaying history the user already has."""
-
-    anchor = max(start_date, today)
-    if last_run_date:
-        last_run = date.fromisoformat(last_run_date)
-        if anchor <= last_run:
-            anchor = last_run + timedelta(days=1)
-    return first_on_or_after(anchor, frequency, day_of_week, day_of_month)
 
 
 @router.get("", response_model=list[RecurringResponse])
@@ -102,40 +44,29 @@ def create_recurring_transaction(
 ) -> RecurringResponse:
     """Create a weekly or monthly schedule."""
 
-    validate_schedule(payload.frequency, payload.day_of_week, payload.day_of_month)
-    today = today_in(current_user.timezone)
-    next_run = _next_run_date(
-        start_date=payload.start_date,
-        last_run_date=None,
-        today=today,
-        frequency=payload.frequency,
-        day_of_week=payload.day_of_week,
-        day_of_month=payload.day_of_month,
-    )
-
-    with transaction(db):
-        category_id = _resolve_category(
+    try:
+        recurring = create_recurring_schedule(
             db,
             user_id=current_user.id,
-            transaction_type=payload.type,
+            timezone=current_user.timezone,
+            type=payload.type,
             category_id=payload.category_id,
             category_name=payload.category_name,
-        )
-        recurring = create_recurring(
-            db,
-            user_id=current_user.id,
-            type=payload.type,
-            category_id=category_id,
             amount=payload.amount,
             note=payload.note,
             asset_name=payload.asset_name,
             frequency=payload.frequency,
-            day_of_week=payload.day_of_week if payload.frequency == "weekly" else None,
-            day_of_month=payload.day_of_month if payload.frequency == "monthly" else None,
-            start_date=payload.start_date.isoformat(),
-            next_run_date=next_run.isoformat(),
+            day_of_week=payload.day_of_week,
+            day_of_month=payload.day_of_month,
+            start_date=payload.start_date,
             is_active=payload.is_active,
         )
+    except InvalidRecurringCategoryError as error:
+        raise ApiError(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(error),
+            error_code="invalid_category",
+        ) from error
     return RecurringResponse.model_validate(recurring)
 
 
@@ -148,90 +79,26 @@ def edit_recurring_transaction(
 ) -> RecurringResponse:
     """Update a schedule. Already generated transactions are not rewritten."""
 
-    with transaction(db):
-        existing = get_recurring(db, user_id=current_user.id, recurring_id=recurring_id)
-        if existing is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=NOT_FOUND_DETAIL,
-            )
-
-        updates = payload.model_dump(exclude_unset=True)
-        fields_set = payload.model_fields_set
-
-        final_type = updates.get("type", existing.type)
-        category_id = updates.get("category_id", existing.category_id)
-        if "category_name" in fields_set:
-            category_name = updates.pop("category_name")
-            if category_name:
-                category_id = find_or_create_category(
-                    db,
-                    user_id=current_user.id,
-                    category_type=final_type,
-                    category_name=category_name,
-                )
-        else:
-            updates.pop("category_name", None)
-
-        if category_id is not None and not category_belongs_to(
-            db,
-            user_id=current_user.id,
-            category_id=category_id,
-            category_type=final_type,
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=INVALID_CATEGORY_DETAIL,
-            )
-
-        frequency = updates.get("frequency", existing.frequency)
-        day_of_week = updates.get("day_of_week", existing.day_of_week)
-        day_of_month = updates.get("day_of_month", existing.day_of_month)
-        if frequency == "weekly":
-            day_of_month = None
-        else:
-            day_of_week = None
-        validate_schedule(frequency, day_of_week, day_of_month)
-
-        start_date = updates.get("start_date", date.fromisoformat(existing.start_date))
-        is_active = updates.get("is_active", bool(existing.is_active))
-
-        schedule_changed = bool(
-            {"frequency", "day_of_week", "day_of_month", "start_date"} & fields_set
-        )
-        activating = not existing.is_active and is_active
-        if schedule_changed or activating:
-            next_run = _next_run_date(
-                start_date=start_date,
-                last_run_date=existing.last_run_date,
-                today=today_in(current_user.timezone),
-                frequency=frequency,
-                day_of_week=day_of_week,
-                day_of_month=day_of_month,
-            )
-        else:
-            next_run = date.fromisoformat(existing.next_run_date)
-
-        updated = update_recurring(
+    try:
+        updated = update_recurring_schedule(
             db,
             user_id=current_user.id,
             recurring_id=recurring_id,
-            type=final_type,
-            category_id=category_id,
-            amount=updates.get("amount", existing.amount),
-            note=updates.get("note", existing.note),
-            asset_name=updates.get("asset_name", existing.asset_name),
-            frequency=frequency,
-            day_of_week=day_of_week,
-            day_of_month=day_of_month,
-            start_date=start_date.isoformat(),
-            next_run_date=next_run.isoformat(),
-            is_active=is_active,
+            timezone=current_user.timezone,
+            updates=payload.model_dump(exclude_unset=True),
+            fields_set=set(payload.model_fields_set),
         )
+    except InvalidRecurringCategoryError as error:
+        raise ApiError(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(error),
+            error_code="invalid_category",
+        ) from error
     if updated is None:
-        raise HTTPException(
+        raise ApiError(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=NOT_FOUND_DETAIL,
+            error_code="recurring_not_found",
         )
     return RecurringResponse.model_validate(updated)
 
@@ -247,7 +114,8 @@ def remove_recurring_transaction(
     with transaction(db):
         deleted = delete_recurring(db, user_id=current_user.id, recurring_id=recurring_id)
     if not deleted:
-        raise HTTPException(
+        raise ApiError(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=NOT_FOUND_DETAIL,
+            error_code="recurring_not_found",
         )

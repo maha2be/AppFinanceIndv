@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from .connection import is_postgres
+from .connection import insert_returning_id, is_postgres
 
 _UNSET = object()
 
@@ -195,7 +195,8 @@ def create_transaction(
     source from being posted twice.
     """
 
-    cursor = connection.execute(
+    transaction_id = insert_returning_id(
+        connection,
         """
         INSERT INTO transactions (
             user_id, type, category_id, amount, note, asset_name,
@@ -218,7 +219,7 @@ def create_transaction(
     transaction = get_transaction_by_id(
         connection,
         user_id=user_id,
-        transaction_id=cursor.lastrowid,
+        transaction_id=transaction_id,
     )
     if transaction is None:
         raise RuntimeError("Failed to create transaction")
@@ -640,3 +641,199 @@ def list_transaction_history(
         item.pop("user_id")
         result.append(item)
     return result
+
+
+def summarize_expenses_by_category(
+    connection,
+    *,
+    user_id: int,
+    start_date: str,
+    end_date: str,
+) -> tuple[int, dict[int, int]]:
+    """Aggregate monthly expense totals grouped by category directly in SQL."""
+
+    rows = connection.execute(
+        """
+        SELECT category_id, COALESCE(SUM(amount), 0) AS total
+        FROM transactions
+        WHERE user_id = ? AND type = 'expense' AND transaction_date BETWEEN ? AND ?
+        GROUP BY category_id
+        """,
+        (user_id, start_date, end_date),
+    ).fetchall()
+    total_expense = 0
+    by_category: dict[int, int] = {}
+    for row in rows:
+        amount = int(row["total"])
+        total_expense += amount
+        if row["category_id"] is not None:
+            by_category[int(row["category_id"])] = amount
+    return total_expense, by_category
+
+
+def summarize_totals_in_range(
+    connection,
+    *,
+    user_id: int,
+    start_date: str,
+    end_date: str,
+) -> tuple[int, int, int, int]:
+    """Return (income, expense, investment, expense_count) via SQL aggregation."""
+
+    rows = connection.execute(
+        """
+        SELECT type, COALESCE(SUM(amount), 0) AS total, COUNT(*) AS cnt
+        FROM transactions
+        WHERE user_id = ? AND transaction_date BETWEEN ? AND ?
+        GROUP BY type
+        """,
+        (user_id, start_date, end_date),
+    ).fetchall()
+    income = expense = investment = expense_count = 0
+    for row in rows:
+        kind = row["type"]
+        amount = int(row["total"])
+        if kind == "income":
+            income = amount
+        elif kind == "expense":
+            expense = amount
+            expense_count = int(row["cnt"])
+        elif kind == "investment":
+            investment = amount
+    return income, expense, investment, expense_count
+
+
+def summarize_by_category_in_range(
+    connection,
+    *,
+    user_id: int,
+    transaction_type: str,
+    start_date: str,
+    end_date: str,
+) -> list[tuple[str, int]]:
+    """Return [(category_name, total_amount)] ordered by highest amount."""
+
+    rows = connection.execute(
+        """
+        SELECT COALESCE(c.name, 'Lainnya') AS category_name, COALESCE(SUM(t.amount), 0) AS total
+        FROM transactions t
+        LEFT JOIN categories c ON t.category_id = c.id
+        WHERE t.user_id = ? AND t.type = ? AND t.transaction_date BETWEEN ? AND ?
+        GROUP BY COALESCE(c.name, 'Lainnya')
+        ORDER BY total DESC, category_name ASC
+        """,
+        (user_id, transaction_type, start_date, end_date),
+    ).fetchall()
+    return [(str(row["category_name"]), int(row["total"])) for row in rows]
+
+
+def summarize_investments_in_range(
+    connection,
+    *,
+    user_id: int,
+    start_date: str,
+    end_date: str,
+) -> tuple[list[tuple[str, int]], list[tuple[str, int]], int]:
+    """Return (by_type, by_asset, total_invested) via SQL aggregation."""
+
+    by_type = summarize_by_category_in_range(
+        connection,
+        user_id=user_id,
+        transaction_type="investment",
+        start_date=start_date,
+        end_date=end_date,
+    )
+    asset_rows = connection.execute(
+        """
+        SELECT COALESCE(t.asset_name, c.name, 'Lainnya') AS asset_label,
+               COALESCE(SUM(t.amount), 0) AS total
+        FROM transactions t
+        LEFT JOIN categories c ON t.category_id = c.id
+        WHERE t.user_id = ? AND t.type = 'investment' AND t.transaction_date BETWEEN ? AND ?
+        GROUP BY COALESCE(t.asset_name, c.name, 'Lainnya')
+        ORDER BY total DESC, asset_label ASC
+        """,
+        (user_id, start_date, end_date),
+    ).fetchall()
+    by_asset = [(str(row["asset_label"]), int(row["total"])) for row in asset_rows]
+    total = sum(amount for _, amount in by_type)
+    return by_type, by_asset, total
+
+
+def summarize_daily_totals_in_range(
+    connection,
+    *,
+    user_id: int,
+    start_date: str,
+    end_date: str,
+) -> dict[str, tuple[int, int, int]]:
+    """Return {date_iso: (income, expense, investment)} via SQL aggregation."""
+
+    rows = connection.execute(
+        """
+        SELECT transaction_date, type, COALESCE(SUM(amount), 0) AS total
+        FROM transactions
+        WHERE user_id = ? AND transaction_date BETWEEN ? AND ?
+        GROUP BY transaction_date, type
+        ORDER BY transaction_date ASC
+        """,
+        (user_id, start_date, end_date),
+    ).fetchall()
+    buckets: dict[str, list[int]] = {}
+    for row in rows:
+        day = str(row["transaction_date"])
+        entry = buckets.setdefault(day, [0, 0, 0])
+        kind = row["type"]
+        amount = int(row["total"])
+        if kind == "income":
+            entry[0] = amount
+        elif kind == "expense":
+            entry[1] = amount
+        elif kind == "investment":
+            entry[2] = amount
+    return {day: (vals[0], vals[1], vals[2]) for day, vals in buckets.items()}
+
+
+def summarize_cash_flow_in_range(
+    connection,
+    *,
+    user_id: int,
+    start_date: str,
+    end_date: str,
+) -> list[tuple[str, bool, str, int]]:
+    """Return [(type, is_financing, category_name, total)] via SQL aggregation."""
+
+    rows = connection.execute(
+        """
+        SELECT
+            t.type AS tx_type,
+            CASE
+                WHEN COALESCE(t.source_key, '') LIKE 'debt:%'
+                  OR COALESCE(t.source_key, '') LIKE 'debt_payment:%'
+                THEN 1 ELSE 0
+            END AS is_financing,
+            COALESCE(c.name, 'Lainnya') AS category_name,
+            COALESCE(SUM(t.amount), 0) AS total
+        FROM transactions t
+        LEFT JOIN categories c ON t.category_id = c.id
+        WHERE t.user_id = ? AND t.transaction_date BETWEEN ? AND ?
+        GROUP BY
+            t.type,
+            CASE
+                WHEN COALESCE(t.source_key, '') LIKE 'debt:%'
+                  OR COALESCE(t.source_key, '') LIKE 'debt_payment:%'
+                THEN 1 ELSE 0
+            END,
+            COALESCE(c.name, 'Lainnya')
+        """,
+        (user_id, start_date, end_date),
+    ).fetchall()
+    return [
+        (
+            str(row["tx_type"]),
+            bool(row["is_financing"]),
+            str(row["category_name"]),
+            int(row["total"]),
+        )
+        for row in rows
+    ]

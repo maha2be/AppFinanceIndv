@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import sqlite3
-from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date
 from typing import Literal, Optional
 
-from ..reports.date_ranges import month_range
+from ..date_ranges import month_range
 from .categories import category_belongs_to
-from .transactions import list_transactions_in_range
+from .connection import insert_returning_id
+from .transactions import summarize_expenses_by_category
 
 BudgetStatus = Literal["safe", "warning", "exceeded"]
 
@@ -158,14 +158,14 @@ def upsert_budget(
             (amount, alert_threshold, budget_id, user_id),
         )
     else:
-        cursor = connection.execute(
+        budget_id = insert_returning_id(
+            connection,
             """
             INSERT INTO budgets (user_id, category_id, amount, alert_threshold)
             VALUES (?, ?, ?, ?)
             """,
             (user_id, category_id, amount, alert_threshold),
         )
-        budget_id = int(cursor.lastrowid)
 
     saved = _fetch_budget_by_id(connection, user_id=user_id, budget_id=budget_id)
     if saved is None:
@@ -224,21 +224,12 @@ def get_budget_overview(
     start_iso = span.start_date.isoformat()
     end_iso = span.end_date.isoformat()
 
-    transactions = list_transactions_in_range(
+    total_expense, spent_by_category = summarize_expenses_by_category(
         connection,
         user_id=user_id,
         start_date=start_iso,
         end_date=end_iso,
     )
-
-    total_expense = 0
-    spent_by_category: dict[int, int] = defaultdict(int)
-    for tx in transactions:
-        if tx.type != "expense":
-            continue
-        total_expense += tx.amount
-        if tx.category_id is not None:
-            spent_by_category[tx.category_id] += tx.amount
 
     budgets = list_budgets(connection, user_id=user_id)
     overall_budget: BudgetProgress | None = None

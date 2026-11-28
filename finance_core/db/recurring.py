@@ -10,7 +10,7 @@ from datetime import date, datetime, timedelta, timezone
 from finance_core.recurring import next_after
 from finance_core.timezones import today_in
 
-from .connection import INTEGRITY_ERRORS, is_postgres, transaction
+from .connection import INTEGRITY_ERRORS, insert_returning_id, is_postgres, transaction
 from .transactions import create_transaction
 
 logger = logging.getLogger(__name__)
@@ -100,7 +100,8 @@ def create_recurring(
 ) -> RecurringTransaction:
     """Insert one schedule and return it."""
 
-    cursor = connection.execute(
+    recurring_id = insert_returning_id(
+        connection,
         """
         INSERT INTO recurring_transactions (
             user_id, type, category_id, amount, note, asset_name, frequency,
@@ -126,7 +127,7 @@ def create_recurring(
     recurring = get_recurring(
         connection,
         user_id=user_id,
-        recurring_id=int(cursor.lastrowid),
+        recurring_id=recurring_id,
     )
     if recurring is None:
         raise RuntimeError("Failed to create recurring transaction")

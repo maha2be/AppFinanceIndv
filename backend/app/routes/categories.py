@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, status
 
 from finance_core.db.categories import create_category, delete_category, list_categories
 from finance_core.db.connection import INTEGRITY_ERRORS
@@ -69,7 +69,8 @@ def remove_category(
     with db_transaction(db):
         deleted = delete_category(db, user_id=current_user.id, category_id=category_id)
     if not deleted:
-        raise HTTPException(
+        raise ApiError(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Kategori tidak ditemukan.",
+            error_code="category_not_found",
         )

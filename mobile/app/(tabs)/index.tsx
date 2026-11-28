@@ -1,10 +1,10 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useState } from 'react';
 import { Image, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
-import { router, useFocusEffect } from 'expo-router';
+import { router } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { Fonts, Radius, Space } from '../../utils/theme';
 import { createThemedStyles, useTheme } from '../../services/theme';
-import { BudgetOverview, Debt, DebtSummary, PeriodReport, Transaction, User } from '../../types';
+import { HOME_PERIOD_LABEL, useDashboardData } from '../../hooks/useDashboardData';
 import { ReportSummaryCard } from '../../components/ReportSummaryCard';
 import { QuickInputBar } from '../../components/QuickInputBar';
 import { TransactionCard } from '../../components/TransactionCard';
@@ -17,12 +17,6 @@ import { ErrorState } from '../../components/ui/ErrorState';
 import { Screen } from '../../components/ui/Screen';
 import { FadeIn } from '../../components/ui/FadeIn';
 import { TutorialTarget } from '../../components/tutorial/TutorialTarget';
-import { reportApi } from '../../services/reports';
-import { budgetApi } from '../../services/budgets';
-import { transactionApi } from '../../services/transactions';
-import { authApi, describeApiError } from '../../services/auth';
-import { debtApi } from '../../services/debts';
-import { syncInstallmentReminders } from '../../services/installmentNotifications';
 import { findUrgentInstallments } from '../../utils/installmentReminders';
 import {
   budgetStatusLabel,
@@ -33,158 +27,32 @@ import { getTimeGreeting, MASKED_AMOUNT } from '../../utils/homeDashboard';
 import { formatDateIndo, formatRupiah } from '../../utils/formatRupiah';
 import { localTodayIso } from '../../utils/date';
 
-type HomeReportPeriod = 'daily' | 'weekly' | 'monthly';
-
-const PERIOD_LABEL: Record<HomeReportPeriod, string> = {
-  daily: 'Hari',
-  weekly: 'Minggu',
-  monthly: 'Bulan',
-};
-
-const NEXT_PERIOD: Record<HomeReportPeriod, HomeReportPeriod> = {
-  daily: 'weekly',
-  weekly: 'monthly',
-  monthly: 'daily',
-};
-
-function fetchReportByPeriod(period: HomeReportPeriod): Promise<PeriodReport> {
-  if (period === 'weekly') return reportApi.getWeeklyReport();
-  if (period === 'monthly') return reportApi.getMonthlyReport();
-  return reportApi.getDailyReport();
-}
-
 export default function DashboardScreen() {
-  const [user, setUser] = useState<User | null>(null);
-  const [report, setReport] = useState<PeriodReport | null>(null);
-  const [reportPeriod, setReportPeriod] = useState<HomeReportPeriod>('daily');
-  const [periodLoading, setPeriodLoading] = useState(false);
-  const [transactions, setTransactions] = useState<Transaction[]>([]);
-  const [debtSummary, setDebtSummary] = useState<DebtSummary | null>(null);
-  const [activeDebts, setActiveDebts] = useState<Debt[]>([]);
-  const [budgetOverview, setBudgetOverview] = useState<BudgetOverview | null>(null);
+  const {
+    user,
+    report,
+    reportPeriod,
+    periodLoading,
+    transactions,
+    debtSummary,
+    activeDebts,
+    budgetOverview,
+    refreshing,
+    error,
+    loadData,
+    handleTogglePeriod,
+    onRefresh,
+  } = useDashboardData();
   const [amountsHidden, setAmountsHidden] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const mountedRef = useRef(true);
-  const requestSeqRef = useRef(0);
-  const reportSeqRef = useRef(0);
-  const reportPeriodRef = useRef<HomeReportPeriod>('daily');
   const { width, fontScale } = useWindowDimensions();
   const compactShortcuts = width < 360 || fontScale > 1.3;
   const theme = useTheme();
   const { colors } = theme;
   const styles = useStyles(theme);
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  const loadData = useCallback(async () => {
-    const seq = ++requestSeqRef.current;
-    const reportSeq = ++reportSeqRef.current;
-    const activePeriod = reportPeriodRef.current;
-    const fetchActiveDebts =
-      typeof debtApi.getDebts === 'function'
-        ? debtApi.getDebts({ type: 'debt', status: 'active', limit: 100 })
-        : Promise.resolve<Debt[]>([]);
-    const fetchBudgets =
-      typeof budgetApi?.getOverview === 'function'
-        ? budgetApi.getOverview()
-        : Promise.resolve<BudgetOverview | null>(null);
-    const [profileResult, reportResult, txResult, debtResult, activeDebtsResult, budgetResult] = await Promise.allSettled([
-      authApi.getProfile(),
-      fetchReportByPeriod(activePeriod),
-      transactionApi.getTransactions({ limit: 10 }),
-      debtApi.getSummary(),
-      fetchActiveDebts,
-      fetchBudgets,
-    ]);
-
-    if (!mountedRef.current || seq !== requestSeqRef.current) {
-      return;
-    }
-
-    if (profileResult.status === 'fulfilled') setUser(profileResult.value);
-    if (reportResult.status === 'fulfilled' && reportSeq === reportSeqRef.current) {
-      setReport(reportResult.value);
-      setPeriodLoading(false);
-    }
-    if (txResult.status === 'fulfilled') setTransactions(txResult.value);
-    if (debtResult.status === 'fulfilled') setDebtSummary(debtResult.value);
-    if (activeDebtsResult.status === 'fulfilled') {
-      setActiveDebts(activeDebtsResult.value);
-      void syncInstallmentReminders(activeDebtsResult.value);
-    }
-    if (budgetResult.status === 'fulfilled' && budgetResult.value) {
-      setBudgetOverview(budgetResult.value);
-    }
-
-    const failures = [profileResult, reportResult, txResult, debtResult].filter(
-      (result) => result.status === 'rejected'
-    );
-
-    if (failures.length === 0) {
-      setError(null);
-      return;
-    }
-
-    const firstFailure = failures[0] as PromiseRejectedResult;
-    const allFailed = failures.length === 4;
-    setError(
-      allFailed
-        ? describeApiError(firstFailure.reason, 'Gagal memuat data. Tarik ke bawah untuk mencoba lagi.')
-        : 'Sebagian data gagal dimuat. Tarik ke bawah untuk mencoba lagi.'
-    );
-  }, []);
-
-  const handleTogglePeriod = useCallback(async () => {
-    const nextPeriod = NEXT_PERIOD[reportPeriodRef.current];
-    reportPeriodRef.current = nextPeriod;
-    setReportPeriod(nextPeriod);
-    const seq = ++reportSeqRef.current;
-    setPeriodLoading(true);
-    try {
-      const nextReport = await fetchReportByPeriod(nextPeriod);
-      if (!mountedRef.current || seq !== reportSeqRef.current) {
-        return;
-      }
-      setReport(nextReport);
-      setError(null);
-    } catch (err) {
-      if (!mountedRef.current || seq !== reportSeqRef.current) {
-        return;
-      }
-      setError(
-        describeApiError(err, 'Gagal memuat laporan. Tarik ke bawah untuk mencoba lagi.')
-      );
-    } finally {
-      if (mountedRef.current && seq === reportSeqRef.current) {
-        setPeriodLoading(false);
-      }
-    }
-  }, []);
-
-  useFocusEffect(
-    useCallback(() => {
-      loadData();
-    }, [loadData])
-  );
-
-  const onRefresh = async () => {
-    setRefreshing(true);
-    await loadData();
-    setRefreshing(false);
-  };
-
   const urgentInstallments = findUrgentInstallments(activeDebts, localTodayIso());
   const topUrgent = urgentInstallments[0] ?? null;
-  const budgetAlert =
-    typeof summarizeBudgetAlertBanner === 'function'
-      ? summarizeBudgetAlertBanner(budgetOverview, formatRupiah)
-      : null;
+  const budgetAlert = summarizeBudgetAlertBanner(budgetOverview, formatRupiah);
 
   const initial = user?.first_name?.trim().charAt(0).toUpperCase();
   const timeGreeting = getTimeGreeting();
@@ -296,7 +164,7 @@ export default function DashboardScreen() {
         <TutorialTarget id="home.summary" trimBottom={Space.lg}>
           <ReportSummaryCard
             report={report}
-            periodLabel={PERIOD_LABEL[reportPeriod]}
+            periodLabel={HOME_PERIOD_LABEL[reportPeriod]}
             onTogglePeriod={handleTogglePeriod}
             periodLoading={periodLoading}
             masked={amountsHidden}

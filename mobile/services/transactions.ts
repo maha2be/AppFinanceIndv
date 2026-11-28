@@ -1,4 +1,5 @@
 import { api } from './api';
+import { CACHE_KEYS, invalidateCache } from './queryCache';
 import {
   QuickInputPreview,
   Transaction,
@@ -51,6 +52,13 @@ export const transactionApi = {
     transaction_date: string;
   }): Promise<Transaction> {
     const res = await api.post<Transaction>('/api/transactions', payload);
+    invalidateCache([
+      CACHE_KEYS.dashboardPrefix,
+      CACHE_KEYS.reportsPrefix,
+      CACHE_KEYS.cashFlowPrefix,
+      CACHE_KEYS.budgetsPrefix,
+      CACHE_KEYS.transactionsPrefix,
+    ]);
     return res.data;
   },
 
@@ -59,11 +67,27 @@ export const transactionApi = {
     payload: TransactionUpdatePayload
   ): Promise<Transaction> {
     const res = await api.put<Transaction>(`/api/transactions/${id}`, payload);
+    invalidateCache([
+      CACHE_KEYS.dashboardPrefix,
+      CACHE_KEYS.reportsPrefix,
+      CACHE_KEYS.cashFlowPrefix,
+      CACHE_KEYS.budgetsPrefix,
+      CACHE_KEYS.transactionsPrefix,
+      `${CACHE_KEYS.transactionDetailPrefix}${id}`,
+    ]);
     return res.data;
   },
 
   async deleteTransaction(id: number): Promise<void> {
     await api.delete(`/api/transactions/${id}`);
+    invalidateCache([
+      CACHE_KEYS.dashboardPrefix,
+      CACHE_KEYS.reportsPrefix,
+      CACHE_KEYS.cashFlowPrefix,
+      CACHE_KEYS.budgetsPrefix,
+      CACHE_KEYS.transactionsPrefix,
+      `${CACHE_KEYS.transactionDetailPrefix}${id}`,
+    ]);
   },
 
   async previewQuickInput(text: string, referenceDate?: string): Promise<QuickInputPreview> {
@@ -79,6 +103,13 @@ export const transactionApi = {
       text,
       reference_date: referenceDate,
     });
+    invalidateCache([
+      CACHE_KEYS.dashboardPrefix,
+      CACHE_KEYS.reportsPrefix,
+      CACHE_KEYS.cashFlowPrefix,
+      CACHE_KEYS.budgetsPrefix,
+      CACHE_KEYS.transactionsPrefix,
+    ]);
     return res.data;
   },
 };

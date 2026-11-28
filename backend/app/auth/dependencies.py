@@ -8,7 +8,7 @@ from collections.abc import Generator
 from fastapi import Depends, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from finance_core.db.connection import open_database
+from finance_core.db.connection import is_postgres, open_database
 from finance_core.db.users import AppUser, get_auth_user_by_id
 
 from ..config import get_settings
@@ -32,14 +32,19 @@ def get_db() -> Generator[sqlite3.Connection, None, None]:
     """
 
     settings = get_settings()
-    connection = open_database(settings.database_path, url=settings.database_url)
+    connection = open_database(
+        settings.database_path,
+        url=settings.database_url,
+        check_same_thread=False,
+    )
     try:
         yield connection
     except BaseException:
         connection.rollback()
         raise
     else:
-        connection.commit()
+        if is_postgres(connection) or getattr(connection, "in_transaction", False):
+            connection.commit()
     finally:
         connection.close()
 

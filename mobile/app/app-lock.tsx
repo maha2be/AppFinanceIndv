@@ -16,8 +16,8 @@ import { Fonts, Radius, Space } from '../utils/theme';
 import { createThemedStyles, useTheme } from '../services/theme';
 import { useReducedMotion } from '../utils/motion';
 import { Screen } from '../components/ui/Screen';
-import { Input } from '../components/ui/Input';
 import { PatternInput } from '../components/security/PatternInput';
+import { ActionRow, LockButton, PinField } from '../components/security/AppLockComponents';
 import { isValidLockPattern } from '../utils/lockPattern';
 import {
   changeAppLockPin,
@@ -786,106 +786,6 @@ export default function AppLockSettingsScreen() {
         </View>
       )}
     </Screen>
-  );
-}
-
-function PinField({ label, accessibilityLabel = label, value, onChange, onSubmit, disabled }: {
-  label: string;
-  accessibilityLabel?: string;
-  value: string;
-  onChange: (text: string) => void;
-  onSubmit?: () => void;
-  disabled: boolean;
-}) {
-  const theme = useTheme();
-  const styles = useStyles(theme);
-  return (
-    <Input
-      label={label}
-      placeholder="••••••"
-      value={value}
-      onChangeText={onChange}
-      keyboardType="number-pad"
-      inputMode="numeric"
-      maxLength={6}
-      secureTextEntry
-      autoCorrect={false}
-      autoCapitalize="none"
-      autoComplete="off"
-      textContentType="none"
-      contextMenuHidden
-      editable={!disabled}
-      returnKeyType={onSubmit ? 'done' : 'next'}
-      onSubmitEditing={onSubmit}
-      accessibilityLabel={accessibilityLabel}
-      fieldStyle={styles.pinField}
-    />
-  );
-}
-
-function LockButton({ title, onPress, reducedMotion, busy = false, disabled = false, secondary = false, danger = false }: {
-  title: string;
-  onPress: () => void;
-  reducedMotion: boolean;
-  busy?: boolean;
-  disabled?: boolean;
-  secondary?: boolean;
-  danger?: boolean;
-}) {
-  const theme = useTheme();
-  const { colors } = theme;
-  const styles = useStyles(theme);
-  const inactive = disabled || busy;
-  return (
-    <Pressable
-      onPress={() => { if (!inactive) return onPress(); }}
-      disabled={inactive}
-      accessibilityRole="button"
-      accessibilityLabel={title}
-      accessibilityState={{ disabled: inactive, busy }}
-      style={({ pressed }) => [styles.button, secondary && styles.secondaryButton, danger && styles.dangerButton, inactive && styles.inactiveButton, pressed && styles.pressed, pressed && !reducedMotion && styles.pressedScale]}
-    >
-      {busy ? <ActivityIndicator size="small" color={secondary ? colors.inkMuted : danger ? colors.danger : colors.onInk} accessible={false} /> : null}
-      <Text style={[styles.buttonText, secondary && styles.secondaryButtonText, danger && styles.dangerButtonText]}>{title}</Text>
-    </Pressable>
-  );
-}
-
-function ActionRow({ icon, title, hint, onPress, disabled, reducedMotion, busy = false, danger = false, last = false }: {
-  icon: keyof typeof Ionicons.glyphMap;
-  title: string;
-  hint: string;
-  onPress: () => void;
-  disabled: boolean;
-  reducedMotion: boolean;
-  busy?: boolean;
-  danger?: boolean;
-  last?: boolean;
-}) {
-  const theme = useTheme();
-  const { colors } = theme;
-  const styles = useStyles(theme);
-  const inactive = disabled || busy;
-  const color = danger ? colors.danger : colors.inkSoft;
-  return (
-    <Pressable
-      onPress={() => { if (!inactive) onPress(); }}
-      disabled={inactive}
-      accessibilityRole="button"
-      accessibilityLabel={title}
-      accessibilityHint={hint}
-      accessibilityState={{ disabled: inactive, busy }}
-      style={({ pressed }) => [styles.actionRow, last && styles.lastRow, pressed && styles.pressed, pressed && !reducedMotion && styles.pressedScale]}
-    >
-      <View style={styles.rowIcon} accessible={false} importantForAccessibility="no-hide-descendants"><Ionicons name={icon} size={20} color={color} /></View>
-      <View style={styles.rowBody}>
-        <Text style={[styles.rowTitle, danger && styles.dangerButtonText, inactive && styles.disabledText]}>{title}</Text>
-        <Text style={styles.rowHint}>{hint}</Text>
-      </View>
-      <View style={styles.rowAccessory} accessible={false} importantForAccessibility="no-hide-descendants">
-        {busy ? <ActivityIndicator size="small" color={color} /> : <Ionicons name="chevron-forward" size={18} color={color} />}
-      </View>
-    </Pressable>
   );
 }
 

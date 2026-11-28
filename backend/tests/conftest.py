@@ -23,11 +23,14 @@ def _reset_login_limiter() -> None:
         register_limiter,
     )
 
-    login_limiter._buckets.clear()
-    refresh_limiter._buckets.clear()
-    register_limiter._buckets.clear()
-    google_login_limiter._buckets.clear()
-    google_link_limiter._buckets.clear()
+    for limiter in (
+        login_limiter,
+        refresh_limiter,
+        register_limiter,
+        google_login_limiter,
+        google_link_limiter,
+    ):
+        limiter.clear()
 
 
 @pytest.fixture(autouse=True)
@@ -47,6 +50,10 @@ def _reset_account_security_limiters() -> None:
         "reset_password_limiter",
     ):
         limiter = getattr(rate_limit, name, None)
+        clear = getattr(limiter, "clear", None)
+        if callable(clear):
+            clear()
+            continue
         buckets = getattr(limiter, "_buckets", None)
         if buckets is not None:
             buckets.clear()

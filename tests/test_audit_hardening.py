@@ -280,3 +280,259 @@ def test_run_due_recurring_sql_filter_skips_future_schedules(tmp_path) -> None:
 
     assert len(runs) == 1
     conn.close()
+
+
+def test_get_db_allows_cross_thread_usage(tmp_path, monkeypatch) -> None:
+    import concurrent.futures
+
+    from backend.app.auth.dependencies import get_db
+
+    db_path = tmp_path / "thread-safe.sqlite3"
+    conn = connect(db_path)
+    init_db(conn)
+    conn.close()
+
+    monkeypatch.setenv("ENVIRONMENT", "development")
+    monkeypatch.setenv("DATABASE_PATH", str(db_path))
+    monkeypatch.setenv("DATABASE_URL", "")
+    monkeypatch.setenv("SECRET_KEY", "test-secret-key-0123456789abcdef0123456789")
+
+    gen = get_db()
+    db = next(gen)
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            row = pool.submit(lambda: db.execute("SELECT 1").fetchone()).result()
+        assert row[0] == 1
+    finally:
+        gen.close()
+
+
+def test_refresh_token_rotation_and_reuse_revokes_all_sessions(tmp_path, monkeypatch) -> None:
+    with _client(tmp_path, monkeypatch) as client:
+        reg = client.post(
+            "/api/auth/register",
+            json={"email": "rotate@example.com", "password": "StrongPassword123!"},
+        )
+        assert reg.status_code == 201
+        first_refresh = reg.json()["refresh_token"]
+
+        rotated = client.post("/api/auth/refresh", json={"refresh_token": first_refresh})
+        assert rotated.status_code == 200
+        second_refresh = rotated.json()["refresh_token"]
+        second_access = rotated.json()["access_token"]
+        assert second_refresh != first_refresh
+
+        replayed = client.post("/api/auth/refresh", json={"refresh_token": first_refresh})
+        assert replayed.status_code == 401
+        assert replayed.json()["error_code"] == "token_revoked"
+
+        revoked_access = client.get(
+            "/api/auth/me",
+            headers={"Authorization": f"Bearer {second_access}"},
+        )
+        assert revoked_access.status_code == 401
+        assert revoked_access.json()["error_code"] == "token_revoked"
+
+        revoked_refresh = client.post("/api/auth/refresh", json={"refresh_token": second_refresh})
+        assert revoked_refresh.status_code == 401
+        assert revoked_refresh.json()["error_code"] == "token_revoked"
+
+
+def test_rate_limiter_persists_failures_in_db_across_limiter_instances(
+    tmp_path, monkeypatch
+) -> None:
+    from backend.app.auth.rate_limit import SlidingWindowLimiter
+
+    db_path = tmp_path / "rate-limit-persist.sqlite3"
+    conn = connect(db_path)
+    init_db(conn)
+    conn.close()
+
+    monkeypatch.setenv("DATABASE_PATH", str(db_path))
+    monkeypatch.setenv("DATABASE_URL", "")
+
+    limiter_a = SlidingWindowLimiter(max_attempts=2, window_seconds=900, namespace="persist-test")
+    assert not limiter_a.is_blocked("user-1")
+    limiter_a.register_failure("user-1")
+    assert not limiter_a.is_blocked("user-1")
+    limiter_a.register_failure("user-1")
+    assert limiter_a.is_blocked("user-1")
+
+    # Simulate a fresh worker/process with empty in-memory buckets reading the same DB.
+    limiter_b = SlidingWindowLimiter(max_attempts=2, window_seconds=900, namespace="persist-test")
+    assert limiter_b.is_blocked("user-1")
+    limiter_b.reset("user-1")
+    assert not limiter_b.is_blocked("user-1")
+
+
+def test_health_endpoint_checks_database_and_emits_request_id(tmp_path, monkeypatch) -> None:
+    with _client(tmp_path, monkeypatch) as client:
+        root = client.get("/", headers={"X-Request-ID": "req-abc-123"})
+        assert root.status_code == 200
+        assert root.headers["X-Request-ID"] == "req-abc-123"
+        assert root.json()["status"] == "online"
+
+        healthy = client.get("/health")
+        assert healthy.status_code == 200
+        assert healthy.json() == {"status": "healthy", "database": "ok"}
+        assert len(healthy.headers["X-Request-ID"]) > 0
+
+        monkeypatch.setattr(
+            "backend.app.main.open_database",
+            lambda *args, **kwargs: (_ for _ in ()).throw(sqlite3.OperationalError("down")),
+        )
+        unhealthy = client.get("/health")
+        assert unhealthy.status_code == 503
+        assert unhealthy.json()["error_code"] == "database_unavailable"
+
+
+def test_direct_database_url_and_startup_migration_flag(tmp_path, monkeypatch) -> None:
+    from finance_core.db.migrations import current_version
+    from finance_core.db.migrations import main as migrations_main
+
+    db_path = tmp_path / "manual-migrate.sqlite3"
+    monkeypatch.setenv("ENVIRONMENT", "development")
+    monkeypatch.setenv("DATABASE_PATH", str(db_path))
+    monkeypatch.setenv("DATABASE_URL", "")
+    monkeypatch.setenv("DIRECT_DATABASE_URL", "postgresql://direct:pass@db.local:5432/postgres")
+    monkeypatch.setenv("SECRET_KEY", "test-secret-key-0123456789abcdef0123456789")
+    monkeypatch.setenv("RUN_MIGRATIONS_ON_STARTUP", "0")
+
+    settings = get_settings(load_dotenv_file=False)
+    assert settings.run_migrations_on_startup is False
+    assert (
+        settings.migration_database_url == "postgresql://direct:pass@db.local:5432/postgres"
+    )
+
+    # Clear DIRECT_DATABASE_URL and DATABASE_URL so SQLite file receives manual CLI migration.
+    monkeypatch.setenv("DIRECT_DATABASE_URL", "")
+    app = create_app(get_settings(load_dotenv_file=False))
+    with TestClient(app):
+        conn = connect(db_path)
+        # Table schema_migrations does not exist yet because startup migrations were skipped.
+        row = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'"
+        ).fetchone()
+        assert row is None
+        conn.close()
+
+    assert migrations_main() == 0
+    conn = connect(db_path)
+    assert current_version(conn) >= 12
+    conn.close()
+
+
+def test_sql_report_and_budget_services_match_in_memory_aggregator(tmp_path) -> None:
+    from finance_core.date_ranges import DateRange
+    from finance_core.db.budgets import get_budget_overview
+    from finance_core.db.categories import find_or_create_category
+    from finance_core.db.transactions import create_transaction, list_transactions_in_range
+    from finance_core.reports.aggregator import (
+        aggregate_by_category,
+        aggregate_cash_flow,
+        aggregate_daily_series,
+        aggregate_investments,
+        aggregate_transactions,
+    )
+    from finance_core.services.report_service import (
+        build_cash_flow_comparison,
+        build_category_breakdown_data,
+        build_investment_report_data,
+        build_period_report_data,
+    )
+
+    conn = connect(tmp_path / "sql-reports.sqlite3")
+    init_db(conn)
+    with transaction(conn):
+        user = create_mobile_user(conn, email="sqlrep@example.com", password_hash="hash")
+        income_cat = find_or_create_category(
+            conn, user_id=user.id, category_type="income", category_name="Gaji"
+        )
+        food_cat = find_or_create_category(
+            conn, user_id=user.id, category_type="expense", category_name="Makanan"
+        )
+        other_expense_cat = find_or_create_category(
+            conn, user_id=user.id, category_type="expense", category_name="Lainnya"
+        )
+        invest_cat = find_or_create_category(
+            conn, user_id=user.id, category_type="investment", category_name="Reksa Dana"
+        )
+        create_transaction(
+            conn,
+            user_id=user.id,
+            type="income",
+            category_id=income_cat,
+            amount=10_000_000,
+            note="Salary",
+            asset_name=None,
+            transaction_date="2026-03-01",
+        )
+        create_transaction(
+            conn,
+            user_id=user.id,
+            type="expense",
+            category_id=food_cat,
+            amount=1_500_000,
+            note="Lunch",
+            asset_name=None,
+            transaction_date="2026-03-02",
+        )
+        create_transaction(
+            conn,
+            user_id=user.id,
+            type="investment",
+            category_id=invest_cat,
+            amount=2_000_000,
+            note="RDPU",
+            asset_name="Bibit RDPU",
+            transaction_date="2026-03-02",
+        )
+        create_transaction(
+            conn,
+            user_id=user.id,
+            type="expense",
+            category_id=other_expense_cat,
+            amount=500_000,
+            note="Bayar hutang",
+            asset_name=None,
+            transaction_date="2026-03-03",
+            source_key=f"debt_payment:{user.id}:1",
+        )
+        upsert_budget(conn, user_id=user.id, category_id=food_cat, amount=2_000_000)
+
+    span = DateRange(start_date=date(2026, 3, 1), end_date=date(2026, 3, 3))
+    txs = list_transactions_in_range(
+        conn, user_id=user.id, start_date="2026-03-01", end_date="2026-03-03"
+    )
+    sql_summary, sql_timeline = build_period_report_data(conn, user_id=user.id, date_range=span)
+    assert sql_summary == aggregate_transactions(txs)
+    assert sql_timeline == aggregate_daily_series(
+        txs, start_date=span.start_date, end_date=span.end_date
+    )
+
+    sql_cat_items, sql_cat_total = build_category_breakdown_data(
+        conn,
+        user_id=user.id,
+        category_type="expense",
+        start_date="2026-03-01",
+        end_date="2026-03-03",
+    )
+    assert (sql_cat_items, sql_cat_total) == aggregate_by_category(txs, category_type="expense")
+
+    sql_by_type, sql_by_asset, sql_inv_total, sql_inv_pct = build_investment_report_data(
+        conn, user_id=user.id, start_date="2026-03-01", end_date="2026-03-03"
+    )
+    mem_by_type, mem_by_asset, mem_inv_total = aggregate_investments(txs)
+    assert (sql_by_type, sql_by_asset, sql_inv_total) == (mem_by_type, mem_by_asset, mem_inv_total)
+    assert sql_inv_pct == 20.0
+
+    prev_span = DateRange(start_date=date(2026, 2, 1), end_date=date(2026, 2, 28))
+    sql_cf = build_cash_flow_comparison(
+        conn, user_id=user.id, current_range=span, previous_range=prev_span
+    )
+    assert sql_cf.current == aggregate_cash_flow(txs)
+
+    overview = get_budget_overview(conn, user_id=user.id, year=2026, month=3)
+    assert overview.category_budgets[0].spent == 1_500_000
+    assert overview.category_budgets[0].remaining == 500_000
+    conn.close()

@@ -73,17 +73,17 @@ def pg_client(postgres_url, monkeypatch):
 
 def test_postgres_schema_reaches_current_version(postgres_url):
     from finance_core.db.connection import connect_url
-    from finance_core.db.migrations import current_version, run_migrations
+    from finance_core.db.migrations import SCHEMA_VERSION, current_version, run_migrations
 
     connection = connect_url(postgres_url)
     try:
-        assert run_migrations(connection) == 11
-        assert run_migrations(connection) == 11
-        assert current_version(connection) == 11
+        assert run_migrations(connection) == SCHEMA_VERSION
+        assert run_migrations(connection) == SCHEMA_VERSION
+        assert current_version(connection) == SCHEMA_VERSION
         versions = connection.execute(
             "SELECT version FROM schema_migrations ORDER BY version"
         ).fetchall()
-        assert [row[0] for row in versions] == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        assert [row[0] for row in versions] == list(range(1, SCHEMA_VERSION + 1))
         assert connection.execute(
             "SELECT relrowsecurity FROM pg_class WHERE oid = 'transaction_audit'::regclass"
         ).fetchone()[0] is True
@@ -142,7 +142,7 @@ def test_copy_retains_deleted_history_and_transaction_id_high_water(postgres_url
 def test_postgres_upgrade_from_seven_preserves_live_transactions(postgres_url, monkeypatch):
     from finance_core.db import migrations, postgres_schema
     from finance_core.db.connection import connect_url
-    from finance_core.db.migrations import current_version, run_migrations
+    from finance_core.db.migrations import SCHEMA_VERSION, current_version, run_migrations
     from finance_core.db.transactions import (
         create_transaction,
         list_transaction_history,
@@ -171,8 +171,8 @@ def test_postgres_upgrade_from_seven_preserves_live_transactions(postgres_url, m
         )
         connection.commit()
 
-        assert run_migrations(connection) == 11
-        assert run_migrations(connection) == current_version(connection) == 11
+        assert run_migrations(connection) == SCHEMA_VERSION
+        assert run_migrations(connection) == current_version(connection) == SCHEMA_VERSION
         assert list_transaction_history(connection, user_id=owner_id) == []
         update_transaction(
             connection, user_id=owner_id, transaction_id=existing.id, amount=200, source="api",

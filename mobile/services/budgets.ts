@@ -1,4 +1,5 @@
 import { api } from './api';
+import { CACHE_KEYS, invalidateCache } from './queryCache';
 import { Budget, BudgetOverview } from '../types';
 
 export const budgetApi = {
@@ -19,10 +20,12 @@ export const budgetApi = {
       amount: payload.amount,
       alert_threshold: payload.alert_threshold ?? 80,
     });
+    invalidateCache([CACHE_KEYS.budgetsPrefix, CACHE_KEYS.dashboardPrefix, CACHE_KEYS.reportsPrefix]);
     return res.data;
   },
 
   async remove(id: number): Promise<void> {
     await api.delete(`/api/budgets/${id}`);
+    invalidateCache([CACHE_KEYS.budgetsPrefix, CACHE_KEYS.dashboardPrefix, CACHE_KEYS.reportsPrefix]);
   },
 };
