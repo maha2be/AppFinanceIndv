@@ -1,20 +1,28 @@
 /**
- * Startup OTA update check and automatic restart on the boot screen.
+ * Background OTA update checker and notification state.
  *
- * Runs only in standalone/preview builds where `expo-updates` is enabled.
- * Always fails open with bounded timeouts so offline launches never hang.
+ * Runs silently after the app renders (never blocks boot). Only opens the top
+ * notification popup when a minor update is actually available, downloads it in
+ * the background, and lets the user choose "Terapkan" or "Nanti".
  */
 import { Platform } from 'react-native';
 
-export type StartupUpdatePhase =
+export type AppUpdatePhase =
   | 'idle'
   | 'checking'
   | 'downloading'
+  | 'ready'
   | 'restarting'
+  | 'dismissed'
   | 'done';
 
-export interface StartupUpdateResult {
-  outcome: 'reloaded' | 'up-to-date' | 'skipped' | 'timeout' | 'error';
+export interface AppUpdateState {
+  phase: AppUpdatePhase;
+  visible: boolean;
+}
+
+export interface BackgroundUpdateResult {
+  outcome: 'ready' | 'up-to-date' | 'skipped' | 'timeout' | 'error' | 'busy';
 }
 
 export interface UpdatesLike {
@@ -24,11 +32,47 @@ export interface UpdatesLike {
   reloadAsync: () => Promise<void>;
 }
 
-const DEFAULT_CHECK_TIMEOUT_MS = 3500;
-const DEFAULT_FETCH_TIMEOUT_MS = 15000;
+const DEFAULT_CHECK_TIMEOUT_MS = 5000;
+const DEFAULT_FETCH_TIMEOUT_MS = 30000;
 const RESTART_PAINT_DELAY_MS = 80;
-
 const TIMEOUT_SENTINEL = Symbol('timeout');
+
+let currentState: AppUpdateState = { phase: 'idle', visible: false };
+let activeUpdatesModule: UpdatesLike | null = null;
+let inFlightCheck: Promise<BackgroundUpdateResult> | null = null;
+const listeners = new Set<() => void>();
+
+function setPhase(phase: AppUpdatePhase): void {
+  const visible =
+    phase === 'downloading' || phase === 'ready' || phase === 'restarting';
+  if (currentState.phase === phase && currentState.visible === visible) {
+    return;
+  }
+  currentState = { phase, visible };
+  for (const listener of listeners) {
+    listener();
+  }
+}
+
+export function getAppUpdateState(): AppUpdateState {
+  return currentState;
+}
+
+export function subscribeAppUpdate(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+export function resetAppUpdateStateForTests(): void {
+  activeUpdatesModule = null;
+  inFlightCheck = null;
+  currentState = { phase: 'idle', visible: false };
+  for (const listener of listeners) {
+    listener();
+  }
+}
 
 function getDefaultUpdatesModule(): UpdatesLike | null {
   if (Platform.OS === 'web') return null;
@@ -56,67 +100,128 @@ async function withTimeout<T>(
   }
 }
 
-export async function checkAndApplyStartupUpdate(
-  onPhase?: (phase: StartupUpdatePhase) => void,
-  options?: {
-    updatesModule?: UpdatesLike | null;
-    checkTimeoutMs?: number;
-    fetchTimeoutMs?: number;
-    restartDelayMs?: number;
+export function checkAndDownloadBackgroundUpdate(options?: {
+  updatesModule?: UpdatesLike | null;
+  checkTimeoutMs?: number;
+  fetchTimeoutMs?: number;
+}): Promise<BackgroundUpdateResult> {
+  if (inFlightCheck) {
+    return inFlightCheck;
   }
-): Promise<StartupUpdateResult> {
+  if (
+    currentState.phase === 'ready' ||
+    currentState.phase === 'restarting' ||
+    currentState.phase === 'dismissed'
+  ) {
+    return Promise.resolve({ outcome: 'busy' });
+  }
+
+  const run = (async (): Promise<BackgroundUpdateResult> => {
+    const updates =
+      options && 'updatesModule' in options
+        ? options.updatesModule ?? null
+        : getDefaultUpdatesModule();
+
+    if (!updates || updates.isEnabled !== true) {
+      setPhase('done');
+      return { outcome: 'skipped' };
+    }
+
+    activeUpdatesModule = updates;
+    const checkTimeoutMs = options?.checkTimeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS;
+    const fetchTimeoutMs = options?.fetchTimeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
+
+    try {
+      setPhase('checking');
+      const check = await withTimeout(updates.checkForUpdateAsync(), checkTimeoutMs);
+      if (check === TIMEOUT_SENTINEL) {
+        setPhase('done');
+        return { outcome: 'timeout' };
+      }
+      if (!check?.isAvailable) {
+        setPhase('done');
+        return { outcome: 'up-to-date' };
+      }
+
+      setPhase('downloading');
+      const fetched = await withTimeout(updates.fetchUpdateAsync(), fetchTimeoutMs);
+      if (fetched === TIMEOUT_SENTINEL) {
+        setPhase('done');
+        return { outcome: 'timeout' };
+      }
+      if (!fetched?.isNew) {
+        setPhase('done');
+        return { outcome: 'up-to-date' };
+      }
+
+      setPhase('ready');
+      return { outcome: 'ready' };
+    } catch {
+      setPhase('done');
+      return { outcome: 'error' };
+    } finally {
+      inFlightCheck = null;
+    }
+  })();
+
+  inFlightCheck = run;
+  return run;
+}
+
+export async function applyDownloadedUpdate(options?: {
+  updatesModule?: UpdatesLike | null;
+  restartDelayMs?: number;
+}): Promise<boolean> {
   const updates =
     options && 'updatesModule' in options
-      ? options.updatesModule
-      : getDefaultUpdatesModule();
+      ? options.updatesModule ?? null
+      : activeUpdatesModule ?? getDefaultUpdatesModule();
 
   if (!updates || updates.isEnabled !== true) {
-    onPhase?.('done');
-    return { outcome: 'skipped' };
+    setPhase('done');
+    return false;
   }
 
-  const checkTimeoutMs = options?.checkTimeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS;
-  const fetchTimeoutMs = options?.fetchTimeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
   const restartDelayMs = options?.restartDelayMs ?? RESTART_PAINT_DELAY_MS;
-
+  setPhase('restarting');
   try {
-    onPhase?.('checking');
-    const check = await withTimeout(updates.checkForUpdateAsync(), checkTimeoutMs);
-    if (check === TIMEOUT_SENTINEL) {
-      onPhase?.('done');
-      return { outcome: 'timeout' };
-    }
-    if (!check?.isAvailable) {
-      onPhase?.('done');
-      return { outcome: 'up-to-date' };
-    }
-
-    onPhase?.('downloading');
-    const fetched = await withTimeout(updates.fetchUpdateAsync(), fetchTimeoutMs);
-    if (fetched === TIMEOUT_SENTINEL) {
-      onPhase?.('done');
-      return { outcome: 'timeout' };
-    }
-    if (!fetched?.isNew) {
-      onPhase?.('done');
-      return { outcome: 'up-to-date' };
-    }
-
-    onPhase?.('restarting');
     if (restartDelayMs > 0) {
       await new Promise((resolve) => setTimeout(resolve, restartDelayMs));
     }
     await updates.reloadAsync();
-    return { outcome: 'reloaded' };
+    return true;
   } catch {
-    onPhase?.('done');
-    return { outcome: 'error' };
+    setPhase('ready');
+    return false;
   }
 }
 
-export function startupUpdateMessage(phase: StartupUpdatePhase): string | null {
-  if (phase === 'checking') return 'Memeriksa pembaruan...';
-  if (phase === 'downloading') return 'Mengunduh pembaruan minor...';
-  if (phase === 'restarting') return 'Memasang pembaruan & memulai ulang...';
+export function dismissUpdateNotification(): void {
+  if (currentState.phase === 'restarting') return;
+  setPhase('dismissed');
+}
+
+export function updateNotificationCopy(phase: AppUpdatePhase): {
+  title: string;
+  subtitle: string;
+} | null {
+  if (phase === 'downloading') {
+    return {
+      title: 'Pembaruan minor tersedia',
+      subtitle: 'Sedang mengunduh pembaruan di latar belakang...',
+    };
+  }
+  if (phase === 'ready') {
+    return {
+      title: 'Pembaruan siap dipasang',
+      subtitle: 'Unduhan selesai. Terapkan sekarang atau nanti.',
+    };
+  }
+  if (phase === 'restarting') {
+    return {
+      title: 'Memasang pembaruan...',
+      subtitle: 'Aplikasi akan dimuat ulang ke versi terbaru.',
+    };
+  }
   return null;
 }

@@ -66,10 +66,12 @@ _AVATAR_DATA_URI_RE = re.compile(
 )
 _UNSET = object()
 
-_USER_COLUMNS = (
+_AUTH_USER_COLUMNS = (
     "id, email, password_hash, first_name, username, "
-    "telegram_user_id, timezone, currency, token_version, created_at, google_sub, avatar_url"
+    "telegram_user_id, timezone, currency, token_version, created_at, google_sub"
 )
+
+_USER_COLUMNS = f"{_AUTH_USER_COLUMNS}, avatar_url"
 
 
 def _row_to_user(row: sqlite3.Row) -> AppUser:
@@ -88,6 +90,16 @@ def _row_to_user(row: sqlite3.Row) -> AppUser:
         google_sub=row["google_sub"] if "google_sub" in keys else None,
         avatar_url=row["avatar_url"] if "avatar_url" in keys else None,
     )
+
+
+def get_auth_user_by_id(connection: sqlite3.Connection, user_id: int) -> AppUser | None:
+    """Fetch auth-relevant user fields without pulling the large avatar_url blob."""
+
+    row = connection.execute(
+        f"SELECT {_AUTH_USER_COLUMNS} FROM users WHERE id = ?",
+        (user_id,),
+    ).fetchone()
+    return None if row is None else _row_to_user(row)
 
 
 def get_user_by_id(connection: sqlite3.Connection, user_id: int) -> AppUser | None:
@@ -503,21 +515,35 @@ def link_telegram_account(
                 "UPDATE recurring_transactions SET category_id = ? WHERE category_id = ?",
                 (new_category_id, category["id"]),
             )
+            owner_budget = connection.execute(
+                "SELECT id FROM budgets WHERE user_id = ? AND category_id = ?",
+                (user_id, new_category_id),
+            ).fetchone()
+            if owner_budget is None:
+                connection.execute(
+                    "UPDATE budgets SET user_id = ?, category_id = ? WHERE user_id = ? AND category_id = ?",
+                    (user_id, new_category_id, bot_id, category["id"]),
+                )
+            else:
+                connection.execute(
+                    "DELETE FROM budgets WHERE user_id = ? AND category_id = ?",
+                    (bot_id, category["id"]),
+                )
 
         # Pindahkan semua data milik bot ke akun utama, lalu hapus kategori bot.
         # ``source_key`` memuat user id, jadi harus ditulis ulang: kalau tidak,
         # hapus utang/jadwal nanti tidak menemukan baris kasnya lagi.
         #
         # Penggantian dikunci per prefix (``debt:``, ``debt_payment:``,
-        # ``recurring:``). Pola lama ``":<bot_id>:"`` bisa ikut mengganti id
-        # jadwal atau id pembayaran yang kebetulan angkanya sama dengan id bot,
-        # misalnya ``recurring:2:2:2026-11-02`` menjadi ``recurring:1:1:...``.
+        # ``recurring:``, ``shopping_list:``). Pola lama ``":<bot_id>:"`` bisa
+        # ikut mengganti id jadwal atau id pembayaran yang kebetulan angkanya sama
+        # dengan id bot, misalnya ``recurring:2:2:2026-11-02`` menjadi ``recurring:1:1:...``.
         #
         # ``source_key`` punya indeks unik, jadi baris kas bot yang kuncinya
         # sudah dipakai pemilik (data hasil restore manual, misalnya) dibuang
         # dulu. Baris kas bersifat turunan: yang dipertahankan adalah milik
         # pemilik, bukan duplikat dari baris bot.
-        for prefix in ("debt", "debt_payment", "recurring"):
+        for prefix in ("debt", "debt_payment", "recurring", "shopping_list"):
             connection.execute(
                 """
                 DELETE FROM transactions
@@ -558,7 +584,8 @@ def link_telegram_account(
             SET user_id = ?
             WHERE user_id = ? AND (source_key IS NULL OR source_key NOT LIKE 'debt:%'
                                    AND source_key NOT LIKE 'debt_payment:%'
-                                   AND source_key NOT LIKE 'recurring:%')
+                                   AND source_key NOT LIKE 'recurring:%'
+                                   AND source_key NOT LIKE 'shopping_list:%')
             """,
             (user_id, bot_id),
         )
@@ -569,6 +596,28 @@ def link_telegram_account(
             "UPDATE recurring_transactions SET user_id = ? WHERE user_id = ?",
             (user_id, bot_id),
         )
+        connection.execute(
+            "UPDATE shopping_lists SET user_id = ? WHERE user_id = ?",
+            (user_id, bot_id),
+        )
+        connection.execute(
+            "UPDATE shopping_list_items SET user_id = ? WHERE user_id = ?",
+            (user_id, bot_id),
+        )
+        owner_overall_budget = connection.execute(
+            "SELECT id FROM budgets WHERE user_id = ? AND category_id IS NULL",
+            (user_id,),
+        ).fetchone()
+        if owner_overall_budget is None:
+            connection.execute(
+                "UPDATE budgets SET user_id = ? WHERE user_id = ? AND category_id IS NULL",
+                (user_id, bot_id),
+            )
+        else:
+            connection.execute(
+                "DELETE FROM budgets WHERE user_id = ? AND category_id IS NULL",
+                (bot_id,),
+            )
         connection.execute("DELETE FROM categories WHERE user_id = ?", (bot_id,))
         connection.execute(
             "UPDATE transaction_audit SET user_id = ? WHERE user_id = ?",

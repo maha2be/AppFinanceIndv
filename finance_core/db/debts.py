@@ -413,6 +413,9 @@ def create_debt_payment(
         """,
         (debt_id, amount, note, payment_date),
     )
+    # Read immediately after INSERT so PostgreSQL's lastval() cannot drift if
+    # subsequent statements ever touch another sequence.
+    payment_id = cursor.lastrowid
 
     # Update paid_amount on the debt
     new_paid = debt.paid_amount + amount
@@ -426,7 +429,6 @@ def create_debt_payment(
         (new_paid, new_status, debt_id),
     )
 
-    payment_id = cursor.lastrowid
     payment = connection.execute(
         """
         SELECT id, debt_id, amount, note, payment_date, created_at

@@ -2,11 +2,39 @@
 
 from __future__ import annotations
 
+import os
+import threading
 from dataclasses import dataclass, field
 
 from finance_core.config import env_value, get_common_settings
 
 MIN_PRODUCTION_SECRET_LENGTH = 32
+
+_SETTINGS_ENV_KEYS = (
+    "DATABASE_PATH",
+    "DATABASE_URL",
+    "TIMEZONE",
+    "CURRENCY",
+    "ENVIRONMENT",
+    "ALLOW_SQLITE_IN_PRODUCTION",
+    "SECRET_KEY",
+    "ALGORITHM",
+    "ACCESS_TOKEN_EXPIRE_MINUTES",
+    "REFRESH_TOKEN_EXPIRE_DAYS",
+    "CORS_ORIGINS",
+    "GOOGLE_WEB_CLIENT_ID",
+    "SMTP_HOST",
+    "SMTP_PORT",
+    "SMTP_SECURITY",
+    "SMTP_USERNAME",
+    "SMTP_PASSWORD",
+    "SMTP_FROM",
+    "RECURRING_SCHEDULER_ENABLED",
+    "RECURRING_SCHEDULER_INTERVAL_SECONDS",
+)
+_settings_lock = threading.Lock()
+_cached_env_snapshot: tuple[bool, tuple[str | None, ...]] | None = None
+_cached_settings: Settings | None = None
 
 
 @dataclass(frozen=True)
@@ -54,11 +82,22 @@ def _env_bool(name: str, default: bool) -> bool:
 def get_settings(*, load_dotenv_file: bool = True) -> Settings:
     """Load and validate configuration from the environment.
 
-    Settings are read on every call so tests can override the environment, but
-    the ``.env`` file itself is parsed only once.
+    Caches the built ``Settings`` object keyed by the relevant environment
+    values so per-request callers do not re-parse settings, while tests that
+    mutate ``os.environ`` via ``monkeypatch.setenv`` automatically invalidate
+    the cache.
     """
 
+    global _cached_env_snapshot, _cached_settings
+
     common = get_common_settings(load_dotenv_file=load_dotenv_file)
+    snapshot = (
+        load_dotenv_file,
+        tuple(os.getenv(key) for key in _SETTINGS_ENV_KEYS),
+    )
+    with _settings_lock:
+        if _cached_env_snapshot == snapshot and _cached_settings is not None:
+            return _cached_settings
 
     secret_key = env_value("SECRET_KEY", "")
     if not secret_key:
@@ -117,4 +156,7 @@ def get_settings(*, load_dotenv_file: bool = True) -> Settings:
         ),
     )
 
+    with _settings_lock:
+        _cached_env_snapshot = snapshot
+        _cached_settings = settings
     return settings

@@ -103,14 +103,6 @@ def create_recurring_transaction(
     """Create a weekly or monthly schedule."""
 
     validate_schedule(payload.frequency, payload.day_of_week, payload.day_of_month)
-    category_id = _resolve_category(
-        db,
-        user_id=current_user.id,
-        transaction_type=payload.type,
-        category_id=payload.category_id,
-        category_name=payload.category_name,
-    )
-
     today = today_in(current_user.timezone)
     next_run = _next_run_date(
         start_date=payload.start_date,
@@ -122,6 +114,13 @@ def create_recurring_transaction(
     )
 
     with transaction(db):
+        category_id = _resolve_category(
+            db,
+            user_id=current_user.id,
+            transaction_type=payload.type,
+            category_id=payload.category_id,
+            category_name=payload.category_name,
+        )
         recurring = create_recurring(
             db,
             user_id=current_user.id,
@@ -149,70 +148,70 @@ def edit_recurring_transaction(
 ) -> RecurringResponse:
     """Update a schedule. Already generated transactions are not rewritten."""
 
-    existing = get_recurring(db, user_id=current_user.id, recurring_id=recurring_id)
-    if existing is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=NOT_FOUND_DETAIL,
-        )
-
-    updates = payload.model_dump(exclude_unset=True)
-    fields_set = payload.model_fields_set
-
-    final_type = updates.get("type", existing.type)
-    category_id = updates.get("category_id", existing.category_id)
-    if "category_name" in fields_set:
-        category_name = updates.pop("category_name")
-        if category_name:
-            category_id = find_or_create_category(
-                db,
-                user_id=current_user.id,
-                category_type=final_type,
-                category_name=category_name,
-            )
-    else:
-        updates.pop("category_name", None)
-
-    if category_id is not None and not category_belongs_to(
-        db,
-        user_id=current_user.id,
-        category_id=category_id,
-        category_type=final_type,
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=INVALID_CATEGORY_DETAIL,
-        )
-
-    frequency = updates.get("frequency", existing.frequency)
-    day_of_week = updates.get("day_of_week", existing.day_of_week)
-    day_of_month = updates.get("day_of_month", existing.day_of_month)
-    if frequency == "weekly":
-        day_of_month = None
-    else:
-        day_of_week = None
-    validate_schedule(frequency, day_of_week, day_of_month)
-
-    start_date = updates.get("start_date", date.fromisoformat(existing.start_date))
-    is_active = updates.get("is_active", bool(existing.is_active))
-
-    schedule_changed = bool(
-        {"frequency", "day_of_week", "day_of_month", "start_date"} & fields_set
-    )
-    activating = not existing.is_active and is_active
-    if schedule_changed or activating:
-        next_run = _next_run_date(
-            start_date=start_date,
-            last_run_date=existing.last_run_date,
-            today=today_in(current_user.timezone),
-            frequency=frequency,
-            day_of_week=day_of_week,
-            day_of_month=day_of_month,
-        )
-    else:
-        next_run = date.fromisoformat(existing.next_run_date)
-
     with transaction(db):
+        existing = get_recurring(db, user_id=current_user.id, recurring_id=recurring_id)
+        if existing is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=NOT_FOUND_DETAIL,
+            )
+
+        updates = payload.model_dump(exclude_unset=True)
+        fields_set = payload.model_fields_set
+
+        final_type = updates.get("type", existing.type)
+        category_id = updates.get("category_id", existing.category_id)
+        if "category_name" in fields_set:
+            category_name = updates.pop("category_name")
+            if category_name:
+                category_id = find_or_create_category(
+                    db,
+                    user_id=current_user.id,
+                    category_type=final_type,
+                    category_name=category_name,
+                )
+        else:
+            updates.pop("category_name", None)
+
+        if category_id is not None and not category_belongs_to(
+            db,
+            user_id=current_user.id,
+            category_id=category_id,
+            category_type=final_type,
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=INVALID_CATEGORY_DETAIL,
+            )
+
+        frequency = updates.get("frequency", existing.frequency)
+        day_of_week = updates.get("day_of_week", existing.day_of_week)
+        day_of_month = updates.get("day_of_month", existing.day_of_month)
+        if frequency == "weekly":
+            day_of_month = None
+        else:
+            day_of_week = None
+        validate_schedule(frequency, day_of_week, day_of_month)
+
+        start_date = updates.get("start_date", date.fromisoformat(existing.start_date))
+        is_active = updates.get("is_active", bool(existing.is_active))
+
+        schedule_changed = bool(
+            {"frequency", "day_of_week", "day_of_month", "start_date"} & fields_set
+        )
+        activating = not existing.is_active and is_active
+        if schedule_changed or activating:
+            next_run = _next_run_date(
+                start_date=start_date,
+                last_run_date=existing.last_run_date,
+                today=today_in(current_user.timezone),
+                frequency=frequency,
+                day_of_week=day_of_week,
+                day_of_month=day_of_month,
+            )
+        else:
+            next_run = date.fromisoformat(existing.next_run_date)
+
         updated = update_recurring(
             db,
             user_id=current_user.id,

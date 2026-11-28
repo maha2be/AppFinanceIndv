@@ -53,11 +53,28 @@ function createNotificationServiceHarness(options = {}) {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: false },
   }).outputText;
 
+  const RealDate = Date;
+  const FakeDate = options.todayIso
+    ? (() => {
+        const [y, m, d] = options.todayIso.split('-').map(Number);
+        const fixedMs = new RealDate(y, m - 1, d, 8, 0, 0, 0).getTime();
+        return class MockDate extends RealDate {
+          constructor(...args) {
+            if (args.length === 0) super(fixedMs);
+            else super(...args);
+          }
+          static now() {
+            return fixedMs;
+          }
+        };
+      })()
+    : RealDate;
+
   const sandbox = {
     exports: {},
     module: { exports: {} },
     console,
-    Date,
+    Date: FakeDate,
     Math,
     Promise,
     Set,

@@ -78,7 +78,7 @@ from bot04.bot.handlers_transactions import (
 from bot04.bot.help_text import build_help_text
 from bot04.config import Config
 from bot04.services.pending_store import PendingConfirmationStore
-from finance_core.db.connection import close_pools, open_database
+from finance_core.db.connection import INTEGRITY_ERRORS, close_pools, open_database
 from finance_core.db.migrations import init_db
 from finance_core.db.users import (
     consume_telegram_link_code,
@@ -525,7 +525,7 @@ async def _link_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     except ValueError:
         await message.reply_text("Telegram ini sudah terhubung ke akun lain.")
         return
-    except sqlite3.IntegrityError:
+    except INTEGRITY_ERRORS:
         await message.reply_text("Telegram ini sudah terhubung ke akun lain.")
         return
 

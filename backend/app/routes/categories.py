@@ -8,10 +8,12 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from finance_core.db.categories import create_category, delete_category, list_categories
+from finance_core.db.connection import INTEGRITY_ERRORS
 from finance_core.db.connection import transaction as db_transaction
 from finance_core.db.users import AppUser
 
 from ..auth.dependencies import get_current_user, get_db
+from ..errors import ApiError
 from ..models.schemas import CategoryCreate, CategoryResponse
 
 router = APIRouter(prefix="/api/categories", tags=["Categories"])
@@ -46,10 +48,11 @@ def add_category(
                 name=payload.name,
                 aliases=payload.aliases,
             )
-    except sqlite3.IntegrityError as error:
-        raise HTTPException(
+    except INTEGRITY_ERRORS as error:
+        raise ApiError(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Kategori dengan nama dan tipe tersebut sudah ada.",
+            error_code="category_exists",
         ) from error
 
     return CategoryResponse.model_validate(created)

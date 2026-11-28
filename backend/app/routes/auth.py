@@ -7,6 +7,7 @@ import sqlite3
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 
+from finance_core.db.connection import INTEGRITY_ERRORS, is_unique_violation
 from finance_core.db.connection import transaction as db_transaction
 from finance_core.db.users import (
     AppUser,
@@ -49,6 +50,7 @@ from ..auth.rate_limit import (
     register_limiter,
 )
 from ..config import get_settings
+from ..errors import ApiError
 from ..models.schemas import (
     GoogleAuthRequest,
     GoogleLinkRequest,
@@ -107,10 +109,7 @@ def _google_rate_limited() -> HTTPException:
     )
 
 
-def _is_unique_violation(error: Exception) -> bool:
-    """True for a duplicate key on SQLite or PostgreSQL."""
-
-    return isinstance(error, sqlite3.IntegrityError) or getattr(error, "sqlstate", None) == "23505"
+_is_unique_violation = is_unique_violation
 
 
 @router.post("/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
@@ -197,32 +196,36 @@ def refresh(
     claims = decode_token(payload.refresh_token, expected_type=REFRESH_TOKEN_TYPE)
     if claims is None:
         refresh_limiter.register_failure(limiter_key)
-        raise HTTPException(
+        raise ApiError(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Refresh token tidak valid atau sudah kedaluwarsa.",
+            error_code="token_invalid",
         )
 
     try:
         user_id = int(claims["sub"])
     except (KeyError, ValueError):
         refresh_limiter.register_failure(limiter_key)
-        raise HTTPException(
+        raise ApiError(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Refresh token tidak valid atau sudah kedaluwarsa.",
+            error_code="token_invalid",
         ) from None
 
     user = get_user_by_id(db, user_id)
     if user is None:
         refresh_limiter.register_failure(limiter_key)
-        raise HTTPException(
+        raise ApiError(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Pengguna tidak ditemukan.",
+            error_code="user_not_found",
         )
     if claimed_token_version(claims) != user.token_version:
         refresh_limiter.register_failure(limiter_key)
-        raise HTTPException(
+        raise ApiError(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Refresh token sudah tidak berlaku. Silakan login kembali.",
+            error_code="token_revoked",
         )
 
     refresh_limiter.reset(limiter_key)
@@ -241,10 +244,20 @@ def logout(
 
 
 @router.get("/me", response_model=UserResponse)
-def get_profile(current_user: AppUser = Depends(get_current_user)) -> UserResponse:
-    """Get the profile of the currently logged-in user."""
+def get_profile(
+    current_user: AppUser = Depends(get_current_user),
+    db: sqlite3.Connection = Depends(get_db),
+) -> UserResponse:
+    """Get the profile of the currently logged-in user (including avatar)."""
 
-    return UserResponse.model_validate(current_user)
+    full_user = get_user_by_id(db, current_user.id)
+    if full_user is None:
+        raise ApiError(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Pengguna tidak ditemukan.",
+            error_code="user_not_found",
+        )
+    return UserResponse.model_validate(full_user)
 
 
 @router.patch("/me", response_model=UserResponse)
@@ -290,7 +303,9 @@ def create_telegram_link_token(
         try:
             with db_transaction(db):
                 create_telegram_link_code(db, user_id=current_user.id, code=code)
-        except sqlite3.IntegrityError:
+        except INTEGRITY_ERRORS as error:
+            if not is_unique_violation(error):
+                raise
             # Kode sudah dipakai pengguna lain; coba kode acak berikutnya.
             continue
         return {"code": code, "expires_in_minutes": 10}
@@ -409,7 +424,8 @@ def link_google_sign_in(
     if current_user.google_sub is not None:
         if current_user.google_sub == identity.subject:
             google_link_limiter.reset(limiter_key)
-            return UserResponse.model_validate(current_user)
+            full_user = get_user_by_id(db, current_user.id) or current_user
+            return UserResponse.model_validate(full_user)
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Akun ini sudah tertaut ke identitas Google lain.",

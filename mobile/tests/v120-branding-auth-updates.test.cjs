@@ -1,12 +1,12 @@
 /**
  * Regression tests for APundi v1.2.0 branding, login/register password visibility
- * toggle, and startup auto-update + auto-restart flow.
+ * toggle, and background OTA update + top notification popup ("Terapkan" / "Nanti").
  */
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
-const { createHarness, loadTsModule, mobileRoot, tokenProxy } = require('./support/screen-harness.cjs');
+const { createHarness, loadTsModule, mobileRoot } = require('./support/screen-harness.cjs');
 
 function node(type, props = {}) {
   const children = props.children === undefined ? [] : [props.children].flat(Infinity);
@@ -88,12 +88,12 @@ test('LoginScreen and RegisterScreen toggle password visibility with the eye ico
   }
 });
 
-test('checkAndApplyStartupUpdate downloads new updates, restarts automatically, and fails open on errors/timeouts', async () => {
+test('background OTA updater checks silently, shows top popup when available, and supports Terapkan / Nanti', async () => {
   const updates = loadUpdatesService();
 
-  // Disabled (Expo Go / dev) skips immediately.
-  const skippedPhases = [];
-  const skipped = await updates.checkAndApplyStartupUpdate((p) => skippedPhases.push(p), {
+  // Disabled (Expo Go / dev) stays invisible.
+  updates.resetAppUpdateStateForTests();
+  const skipped = await updates.checkAndDownloadBackgroundUpdate({
     updatesModule: {
       isEnabled: false,
       checkForUpdateAsync: async () => ({ isAvailable: true }),
@@ -102,10 +102,11 @@ test('checkAndApplyStartupUpdate downloads new updates, restarts automatically, 
     },
   });
   assert.equal(skipped.outcome, 'skipped');
-  assert.deepEqual(skippedPhases, ['done']);
+  assert.equal(updates.getAppUpdateState().visible, false);
 
-  // Up-to-date finishes cleanly.
-  const upToDate = await updates.checkAndApplyStartupUpdate(undefined, {
+  // Up-to-date stays invisible.
+  updates.resetAppUpdateStateForTests();
+  const upToDate = await updates.checkAndDownloadBackgroundUpdate({
     updatesModule: {
       isEnabled: true,
       checkForUpdateAsync: async () => ({ isAvailable: false }),
@@ -114,28 +115,11 @@ test('checkAndApplyStartupUpdate downloads new updates, restarts automatically, 
     },
   });
   assert.equal(upToDate.outcome, 'up-to-date');
+  assert.equal(updates.getAppUpdateState().visible, false);
 
-  // Available minor update downloads and triggers reloadAsync automatically.
-  const phases = [];
-  let reloaded = 0;
-  const applied = await updates.checkAndApplyStartupUpdate((p) => phases.push(p), {
-    updatesModule: {
-      isEnabled: true,
-      checkForUpdateAsync: async () => ({ isAvailable: true }),
-      fetchUpdateAsync: async () => ({ isNew: true }),
-      reloadAsync: async () => {
-        reloaded += 1;
-      },
-    },
-    restartDelayMs: 0,
-  });
-  assert.equal(applied.outcome, 'reloaded');
-  assert.equal(reloaded, 1);
-  assert.deepEqual(phases, ['checking', 'downloading', 'restarting']);
-  assert.equal(updates.startupUpdateMessage('downloading'), 'Mengunduh pembaruan minor...');
-
-  // Slow/offline check times out cleanly without hanging app boot.
-  const timedOut = await updates.checkAndApplyStartupUpdate(undefined, {
+  // Slow/offline check times out silently.
+  updates.resetAppUpdateStateForTests();
+  const timedOut = await updates.checkAndDownloadBackgroundUpdate({
     updatesModule: {
       isEnabled: true,
       checkForUpdateAsync: () => new Promise(() => {}),
@@ -145,9 +129,11 @@ test('checkAndApplyStartupUpdate downloads new updates, restarts automatically, 
     checkTimeoutMs: 25,
   });
   assert.equal(timedOut.outcome, 'timeout');
+  assert.equal(updates.getAppUpdateState().visible, false);
 
-  // Network error fails open cleanly.
-  const errored = await updates.checkAndApplyStartupUpdate(undefined, {
+  // Network error fails open silently.
+  updates.resetAppUpdateStateForTests();
+  const errored = await updates.checkAndDownloadBackgroundUpdate({
     updatesModule: {
       isEnabled: true,
       checkForUpdateAsync: async () => {
@@ -158,4 +144,101 @@ test('checkAndApplyStartupUpdate downloads new updates, restarts automatically, 
     },
   });
   assert.equal(errored.outcome, 'error');
+  assert.equal(updates.getAppUpdateState().visible, false);
+
+  // Available minor update transitions checking (hidden) -> downloading (visible) -> ready (visible) -> Terapkan reloads.
+  updates.resetAppUpdateStateForTests();
+  const observed = [];
+  const unsub = updates.subscribeAppUpdate(() => observed.push(updates.getAppUpdateState()));
+  let reloaded = 0;
+  const ready = await updates.checkAndDownloadBackgroundUpdate({
+    updatesModule: {
+      isEnabled: true,
+      checkForUpdateAsync: async () => ({ isAvailable: true }),
+      fetchUpdateAsync: async () => ({ isNew: true }),
+      reloadAsync: async () => {
+        reloaded += 1;
+      },
+    },
+  });
+  assert.equal(ready.outcome, 'ready');
+  assert.deepEqual(JSON.parse(JSON.stringify(observed)), [
+    { phase: 'checking', visible: false },
+    { phase: 'downloading', visible: true },
+    { phase: 'ready', visible: true },
+  ]);
+  assert.equal(reloaded, 0);
+
+  // User presses "Nanti" -> popup hides.
+  updates.dismissUpdateNotification();
+  assert.deepEqual(JSON.parse(JSON.stringify(updates.getAppUpdateState())), {
+    phase: 'dismissed',
+    visible: false,
+  });
+
+  // User triggers "Terapkan" on a ready update -> calls reloadAsync.
+  updates.resetAppUpdateStateForTests();
+  await updates.checkAndDownloadBackgroundUpdate({
+    updatesModule: {
+      isEnabled: true,
+      checkForUpdateAsync: async () => ({ isAvailable: true }),
+      fetchUpdateAsync: async () => ({ isNew: true }),
+      reloadAsync: async () => {
+        reloaded += 1;
+      },
+    },
+  });
+  const applied = await updates.applyDownloadedUpdate({ restartDelayMs: 0 });
+  assert.equal(applied, true);
+  assert.equal(reloaded, 1);
+  assert.equal(updates.getAppUpdateState().phase, 'restarting');
+  unsub();
+});
+
+test('UpdateNotificationPopup renders downloading progress and Terapkan / Nanti actions when ready', async () => {
+  const updates = loadUpdatesService();
+  updates.resetAppUpdateStateForTests();
+
+  let reloaded = 0;
+  const mockUpdates = {
+    isEnabled: true,
+    checkForUpdateAsync: async () => ({ isAvailable: true }),
+    fetchUpdateAsync: async () => ({ isNew: true }),
+    reloadAsync: async () => {
+      reloaded += 1;
+    },
+  };
+
+  const harness = createHarness({
+    componentPath: 'components/updates/UpdateNotificationPopup.tsx',
+    exportName: 'UpdateNotificationPopup',
+    modules: {
+      'react-native-safe-area-context': {
+        useSafeAreaInsets: () => ({ top: 24, right: 0, bottom: 0, left: 0 }),
+      },
+      '../../services/appUpdates': updates,
+    },
+  });
+
+  await harness.mount();
+  assert.deepEqual(harness.texts(), []);
+
+  await updates.checkAndDownloadBackgroundUpdate({ updatesModule: mockUpdates });
+  await harness.flush();
+  assert.ok(harness.texts().includes('Pembaruan siap dipasang'));
+  assert.ok(harness.byLabel('Terapkan'));
+  assert.ok(harness.byLabel('Nanti'));
+
+  await harness.press('Nanti');
+  assert.deepEqual(harness.texts(), []);
+
+  updates.resetAppUpdateStateForTests();
+  await updates.checkAndDownloadBackgroundUpdate({ updatesModule: mockUpdates });
+  await harness.flush();
+  await harness.press('Terapkan');
+  assert.equal(reloaded, 1);
+
+  // Lock screen / gated state hides the popup.
+  harness.update({ blocked: true });
+  assert.deepEqual(harness.texts(), []);
 });

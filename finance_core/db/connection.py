@@ -146,9 +146,17 @@ def _translate(sql: str, *, has_params: bool) -> str:
 class PostgresCursor:
     """Cursor wrapper that returns :class:`Row` objects and emulates lastrowid."""
 
-    def __init__(self, cursor: Any, connection: Any) -> None:
+    def __init__(
+        self,
+        cursor: Any,
+        connection: Any,
+        owner: PostgresConnection | None = None,
+        statement_seq: int = 0,
+    ) -> None:
         self._cursor = cursor
         self._connection = connection
+        self._owner = owner
+        self._statement_seq = statement_seq
         self._lastrowid: int | None = None
         names = [column.name for column in cursor.description] if cursor.description else []
         self._names = names
@@ -163,6 +171,11 @@ class PostgresCursor:
         """
 
         if self._lastrowid is None:
+            if self._owner is not None and self._owner._statement_seq != self._statement_seq:
+                raise RuntimeError(
+                    "Cursor.lastrowid must be read immediately after INSERT before running "
+                    "another statement on the same connection."
+                )
             row = self._connection.execute("SELECT lastval()").fetchone()
             self._lastrowid = int(row[0]) if row is not None else None
         return self._lastrowid
@@ -195,6 +208,7 @@ class PostgresConnection:
         self._pool = pool
         self._context: Any = None
         self._depth = 0
+        self._statement_seq = 0
 
     # Repositories set this on SQLite connections; keep it a harmless no-op.
     @property
@@ -216,7 +230,8 @@ class PostgresConnection:
             cursor.close()
             raise
 
-        return PostgresCursor(cursor, self._connection)
+        self._statement_seq += 1
+        return PostgresCursor(cursor, self._connection, owner=self, statement_seq=self._statement_seq)
 
     def executemany(self, sql: str, params_seq: Sequence[Sequence[Any]]) -> PostgresCursor:
         translated = _translate(sql, has_params=True)
@@ -226,7 +241,8 @@ class PostgresConnection:
         except Exception:
             cursor.close()
             raise
-        return PostgresCursor(cursor, self._connection)
+        self._statement_seq += 1
+        return PostgresCursor(cursor, self._connection, owner=self, statement_seq=self._statement_seq)
 
     @contextmanager
     def transaction(self) -> Iterator[PostgresConnection]:
@@ -354,10 +370,36 @@ def close_pools() -> None:
         pool.close()
 
 
+INTEGRITY_ERRORS: tuple[type[BaseException], ...] = (
+    (sqlite3.IntegrityError, psycopg.IntegrityError)
+    if psycopg is not None
+    else (sqlite3.IntegrityError,)
+)
+
+
+def is_integrity_error(error: BaseException) -> bool:
+    """Return True for constraint violations across SQLite and PostgreSQL."""
+
+    if isinstance(error, INTEGRITY_ERRORS):
+        return True
+    sqlstate = getattr(error, "sqlstate", None)
+    return isinstance(sqlstate, str) and sqlstate.startswith("23")
+
+
+def is_unique_violation(error: BaseException) -> bool:
+    """Return True for a duplicate key / integrity violation on SQLite or PostgreSQL."""
+
+    return isinstance(error, sqlite3.IntegrityError) or getattr(error, "sqlstate", None) == "23505"
+
+
 def is_postgres(connection: Any) -> bool:
     """Return True when the connection talks to PostgreSQL."""
 
     return getattr(connection, "dialect", None) == "postgres"
+
+
+_sqlite_tx_depths: dict[int, int] = {}
+_sqlite_tx_lock = threading.Lock()
 
 
 @contextmanager
@@ -366,7 +408,7 @@ def transaction(connection: Any) -> Iterator[Any]:
 
     Repositories never commit on their own, so a caller can compose several
     writes and get all-or-nothing behaviour by wrapping them in this context
-    manager. Nested use becomes a savepoint on PostgreSQL.
+    manager. Nested use becomes a savepoint on both PostgreSQL and SQLite.
     """
 
     if is_postgres(connection):
@@ -374,13 +416,41 @@ def transaction(connection: Any) -> Iterator[Any]:
             yield connection
         return
 
+    conn_id = id(connection)
+    with _sqlite_tx_lock:
+        depth = _sqlite_tx_depths.get(conn_id, 0)
+        _sqlite_tx_depths[conn_id] = depth + 1
+
+    savepoint: str | None = f"fc_sp_{depth}" if depth > 0 else None
     try:
+        if savepoint is not None:
+            connection.execute(f"SAVEPOINT {savepoint}")
+        elif not connection.in_transaction:
+            # Start an explicit IMMEDIATE outer transaction so inner
+            # RELEASE SAVEPOINT cannot auto-commit early and concurrent
+            # writers wait cleanly on SQLite's busy_timeout instead of hitting
+            # a SHARED -> RESERVED upgrade deadlock.
+            connection.execute("BEGIN IMMEDIATE")
         yield connection
     except BaseException:
-        connection.rollback()
+        if savepoint is not None:
+            connection.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+            connection.execute(f"RELEASE SAVEPOINT {savepoint}")
+        else:
+            connection.rollback()
         raise
     else:
-        connection.commit()
+        if savepoint is not None:
+            connection.execute(f"RELEASE SAVEPOINT {savepoint}")
+        else:
+            connection.commit()
+    finally:
+        with _sqlite_tx_lock:
+            current = _sqlite_tx_depths.get(conn_id, 1) - 1
+            if current <= 0:
+                _sqlite_tx_depths.pop(conn_id, None)
+            else:
+                _sqlite_tx_depths[conn_id] = current
 
 
 def connect(

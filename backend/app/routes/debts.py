@@ -7,7 +7,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
-from finance_core.db.connection import transaction
+from finance_core.db.connection import INTEGRITY_ERRORS, transaction
 from finance_core.db.debts import (
     create_debt,
     create_debt_payment,
@@ -26,6 +26,7 @@ from finance_core.services.transaction_service import find_or_create_category
 from finance_core.timezones import today_in
 
 from ..auth.dependencies import get_current_user, get_db
+from ..errors import ApiError
 from ..models.schemas import (
     DebtCreate,
     DebtPaymentCreate,
@@ -207,12 +208,17 @@ def edit_debt(
     written the same way an installment would be.
     """
 
-    existing = get_debt_by_id(db, user_id=current_user.id, debt_id=debt_id)
-    if existing is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=NOT_FOUND_DETAIL)
-
     try:
         with transaction(db):
+            existing = get_debt_by_id(
+                db,
+                user_id=current_user.id,
+                debt_id=debt_id,
+                for_update=True,
+            )
+            if existing is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=NOT_FOUND_DETAIL)
+
             if payload.status == "settled" and existing.status != "settled":
                 target_total = (
                     payload.total_amount
@@ -294,10 +300,14 @@ def add_payment(
 ) -> DebtPaymentResponse:
     """Record a payment/installment for a debt or receivable."""
 
-    debt = get_debt_by_id(db, user_id=current_user.id, debt_id=debt_id)
-
     try:
         with transaction(db):
+            debt = get_debt_by_id(
+                db,
+                user_id=current_user.id,
+                debt_id=debt_id,
+                for_update=True,
+            )
             payment = create_debt_payment(
                 db,
                 debt_id=debt_id,
@@ -319,10 +329,11 @@ def add_payment(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(error),
         ) from error
-    except sqlite3.IntegrityError as error:
-        raise HTTPException(
+    except INTEGRITY_ERRORS as error:
+        raise ApiError(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Pembayaran tidak dapat disimpan.",
+            error_code="debt_payment_invalid",
         ) from error
 
     return DebtPaymentResponse.model_validate(payment)

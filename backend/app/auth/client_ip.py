@@ -12,6 +12,7 @@ list with ``TRUSTED_PROXIES`` (comma separated) when the proxy address differs.
 
 from __future__ import annotations
 
+import ipaddress
 import os
 
 from fastapi import Request
@@ -46,7 +47,12 @@ def client_ip(request: Request) -> str:
         if not value:
             continue
         candidate = value.split(",")[0].strip()
-        if candidate:
-            return candidate
+        if not candidate:
+            continue
+        try:
+            ipaddress.ip_address(candidate)
+        except ValueError:
+            continue
+        return candidate
 
     return peer

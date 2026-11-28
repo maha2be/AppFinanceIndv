@@ -30,7 +30,7 @@ test('password byte counting works without a native TextEncoder', () => {
   assert.equal(utf8ByteLength('🔐'), 4);
 });
 
-async function checkRefresh(url, detail, shouldRefresh) {
+async function checkRefresh(url, detail, shouldRefresh, errorCode) {
   let rejectResponse;
   let refreshes = 0;
   const api = {
@@ -57,7 +57,8 @@ async function checkRefresh(url, detail, shouldRefresh) {
     process: { env: { EXPO_PUBLIC_API_URL: 'https://example.invalid' } },
     require: (name) => name === 'axios' ? { default: axios } : session,
   });
-  const failure = { config: { url }, response: { status: 401, data: { detail } } };
+  const data = errorCode ? { detail, error_code: errorCode } : { detail };
+  const failure = { config: { url }, response: { status: 401, data } };
   if (shouldRefresh) {
     const result = await rejectResponse(failure);
     assert.equal(result.retried, true);
@@ -81,6 +82,11 @@ test('wrong Google proof does not refresh an otherwise valid app session', async
 
 test('expired access token on security endpoint still refreshes once', async () => {
   await checkRefresh('/api/auth/change-password', 'Token tidak valid atau sudah kedaluwarsa.', true);
+});
+
+test('structured error_code triggers refresh regardless of detail copywriting', async () => {
+  await checkRefresh('/api/auth/change-password', 'Any changed copy', true, 'token_invalid');
+  await checkRefresh('/api/auth/account', 'Session revoked', true, 'token_revoked');
 });
 
 test('ordinary authenticated requests retain automatic refresh', async () => {

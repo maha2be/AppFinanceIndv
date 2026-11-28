@@ -87,8 +87,13 @@ api.interceptors.response.use(
     const credentialAction = /^\/api\/auth\/(login|register|google(?:\/link)?|change-password|account|forgot-password|reset-password)\/?$/.test(
       config?.url ?? ''
     );
-    const detail = (error.response?.data as { detail?: unknown } | undefined)?.detail;
+    const data = error.response?.data as { detail?: unknown; error_code?: unknown } | undefined;
+    const errorCode = data?.error_code;
+    const detail = data?.detail;
     const sessionFailure =
+      errorCode === 'token_invalid' ||
+      errorCode === 'token_revoked' ||
+      errorCode === 'user_not_found' ||
       detail === 'Token tidak valid atau sudah kedaluwarsa.' ||
       detail === 'Token sudah tidak berlaku. Silakan login kembali.';
 

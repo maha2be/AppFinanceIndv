@@ -20,16 +20,12 @@ import { AppLockView } from '../components/security/AppLockView';
 import { TutorialHintOverlay } from '../components/tutorial/TutorialHintOverlay';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { AppAlertHost } from '../components/security/AppAlertHost';
-import {
-  checkAndApplyStartupUpdate,
-  StartupUpdatePhase,
-  startupUpdateMessage,
-} from '../services/appUpdates';
+import { UpdateNotificationPopup } from '../components/updates/UpdateNotificationPopup';
+import { checkAndDownloadBackgroundUpdate } from '../services/appUpdates';
 
 export default function RootLayout() {
   const [ready, setReady] = useState(false);
   const [authed, setAuthed] = useState(false);
-  const [updatePhase, setUpdatePhase] = useState<StartupUpdatePhase>('idle');
   const [fontsLoaded, fontError] = useFonts({
     InstrumentSerif: require('../assets/fonts/InstrumentSerif-Regular.ttf'),
     PlexRegular: require('../assets/fonts/IBMPlexSans-Regular.ttf'),
@@ -71,9 +67,6 @@ export default function RootLayout() {
       hydrateTheme(),
       hydrateInstallmentReminders(),
       hydrateSession().then(() => hydrateAppLock()),
-      checkAndApplyStartupUpdate((phase) => {
-        if (mounted) setUpdatePhase(phase);
-      }),
     ]).finally(() => {
       if (mounted) {
         setAuthed(isAuthenticated());
@@ -151,8 +144,12 @@ export default function RootLayout() {
     }
   }, [authed, gated, inAuthGroup, ready, tutorial.pendingAfterUnlock]);
 
+  useEffect(() => {
+    if (!ready) return;
+    void checkAndDownloadBackgroundUpdate();
+  }, [ready]);
+
   const booting = !ready || (!fontsLoaded && !fontError);
-  const bootMessage = startupUpdateMessage(updatePhase);
 
   if (booting) {
     return (
@@ -160,17 +157,12 @@ export default function RootLayout() {
         <StatusBar style={isDark ? 'light' : 'dark'} />
         <Text style={styles.wordmark}>APundi</Text>
         <ActivityIndicator size="small" color={colors.inkMuted} />
-        {bootMessage ? (
-          <Text style={styles.bootStatus} accessibilityLiveRegion="polite">
-            {bootMessage}
-          </Text>
-        ) : null}
       </View>
     );
   }
 
   return (
-    <>
+    <SafeAreaProvider>
       <StatusBar style={isDark ? 'light' : 'dark'} />
       <View
         style={styles.navigator}
@@ -209,18 +201,17 @@ export default function RootLayout() {
         onNavigateTab={handleNavigateTab}
       />
       </View>
+      <UpdateNotificationPopup blocked={gated} />
       {gated ? (
         <View style={styles.lockCover} accessibilityViewIsModal>
-          <SafeAreaProvider>
-            <AppLockView onSignOut={async () => {
-              await clearSession();
-              router.replace('/(auth)/login');
-            }} />
-          </SafeAreaProvider>
+          <AppLockView onSignOut={async () => {
+            await clearSession();
+            router.replace('/(auth)/login');
+          }} />
         </View>
       ) : null}
       <AppAlertHost host="root" />
-    </>
+    </SafeAreaProvider>
   );
 }
 
@@ -238,11 +229,5 @@ const useStyles = createThemedStyles(({ colors }) => StyleSheet.create({
     fontFamily: Fonts.serif,
     fontSize: 40,
     color: colors.ink,
-  },
-  bootStatus: {
-    fontFamily: Fonts.regular,
-    fontSize: 12,
-    lineHeight: 16,
-    color: colors.inkMuted,
   },
 }));

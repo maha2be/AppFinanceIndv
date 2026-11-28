@@ -7,13 +7,15 @@ import logging
 from contextlib import asynccontextmanager, suppress
 from typing import AsyncGenerator
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from finance_core.db.connection import close_pools, open_database
 from finance_core.db.migrations import run_migrations
 
 from .config import Settings, get_settings
+from .errors import ApiError
 from .routes.account_security import router as account_security_router
 from .routes.auth import router as auth_router
 from .routes.budgets import router as budgets_router
@@ -92,6 +94,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    @application.exception_handler(ApiError)
+    async def handle_api_error(_request: Request, exc: ApiError) -> JSONResponse:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"detail": exc.detail, "error_code": exc.error_code},
+            headers=exc.headers,
+        )
 
     application.include_router(auth_router)
     application.include_router(account_security_router)

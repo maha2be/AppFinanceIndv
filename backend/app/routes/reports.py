@@ -6,7 +6,7 @@ import sqlite3
 from datetime import date, timedelta
 from typing import Literal, Optional
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, status
 
 from finance_core.db.transactions import list_transactions_in_range
 from finance_core.db.users import AppUser
@@ -26,6 +26,7 @@ from finance_core.reports.date_ranges import (
 from finance_core.timezones import today_in
 
 from ..auth.dependencies import get_current_user, get_db
+from ..errors import ApiError
 from ..models.schemas import (
     CashFlowComparisonItem,
     CashFlowReportResponse,
@@ -178,6 +179,32 @@ def get_monthly_report(
     return _build_period_report(db, current_user, date_range, title)
 
 
+MAX_REPORT_RANGE_DAYS = 1830
+
+
+def _resolve_validated_range(
+    current_user: AppUser,
+    start_date: Optional[date],
+    end_date: Optional[date],
+) -> tuple[str, str]:
+    _, default_month = _default_range(current_user)
+    resolved_start = start_date or default_month.start_date
+    resolved_end = end_date or default_month.end_date
+    if resolved_start > resolved_end:
+        raise ApiError(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Tanggal mulai tidak boleh melebihi tanggal selesai.",
+            error_code="invalid_date_range",
+        )
+    if (resolved_end - resolved_start).days > MAX_REPORT_RANGE_DAYS:
+        raise ApiError(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Rentang laporan maksimal {MAX_REPORT_RANGE_DAYS} hari.",
+            error_code="invalid_date_range",
+        )
+    return resolved_start.isoformat(), resolved_end.isoformat()
+
+
 @router.get("/category-breakdown", response_model=CategoryBreakdownResponse)
 def get_category_breakdown(
     type: str = Query("expense", pattern="^(income|expense|investment)$"),
@@ -188,9 +215,7 @@ def get_category_breakdown(
 ) -> CategoryBreakdownResponse:
     """Get category breakdown with amounts and percentages for pie charts."""
 
-    _, default_month = _default_range(current_user)
-    start = (start_date or default_month.start_date).isoformat()
-    end = (end_date or default_month.end_date).isoformat()
+    start, end = _resolve_validated_range(current_user, start_date, end_date)
 
     transactions = list_transactions_in_range(
         db,
@@ -223,9 +248,7 @@ def get_investment_report(
 ) -> InvestmentReportResponse:
     """Get investment allocations by asset and type."""
 
-    _, default_month = _default_range(current_user)
-    start = (start_date or default_month.start_date).isoformat()
-    end = (end_date or default_month.end_date).isoformat()
+    start, end = _resolve_validated_range(current_user, start_date, end_date)
 
     transactions = list_transactions_in_range(
         db,

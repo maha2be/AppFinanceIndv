@@ -5,12 +5,12 @@ from __future__ import annotations
 import logging
 import sqlite3
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 
 from finance_core.recurring import next_after
 from finance_core.timezones import today_in
 
-from .connection import is_postgres, transaction
+from .connection import INTEGRITY_ERRORS, is_postgres, transaction
 from .transactions import create_transaction
 
 logger = logging.getLogger(__name__)
@@ -243,6 +243,9 @@ def run_due_recurring(
     duplicates if two processes ever run at the same time.
     """
 
+    # All valid IANA timezones lie within UTC-12..UTC+14, so no user's local
+    # "today" can exceed UTC today + 1 day. Filter future schedules in SQL first.
+    max_possible_today = (datetime.now(timezone.utc).date() + timedelta(days=1)).isoformat()
     rows = connection.execute(
         """
         SELECT r.id, r.user_id, r.type, r.category_id, r.amount, r.note,
@@ -251,9 +254,10 @@ def run_due_recurring(
                u.timezone
         FROM recurring_transactions r
         JOIN users u ON u.id = r.user_id
-        WHERE r.is_active = 1
+        WHERE r.is_active = 1 AND r.next_run_date <= ?
         ORDER BY r.next_run_date ASC, r.id ASC
-        """
+        """,
+        (max_possible_today,),
     ).fetchall()
 
     runs: list[RecurringRun] = []
@@ -322,7 +326,7 @@ def run_due_recurring(
                         (following.isoformat(), due.isoformat(), row["id"]),
                     )
                     due = following
-        except sqlite3.IntegrityError:
+        except INTEGRITY_ERRORS:
             logger.exception("Recurring schedule %s skipped after an integrity error", row["id"])
         else:
             runs.extend(schedule_runs)
