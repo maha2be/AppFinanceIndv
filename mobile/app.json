@@ -2,7 +2,7 @@
   "expo": {
     "name": "APundi",
     "slug": "finance-app",
-    "version": "1.2.0",
+    "version": "1.2.1",
     "orientation": "portrait",
     "userInterfaceStyle": "automatic",
     "scheme": "financeapp",

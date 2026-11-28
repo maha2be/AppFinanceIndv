@@ -29,8 +29,8 @@ test('APundi v1.2.0 branding and version are consistent across config and screen
   const appJson = JSON.parse(fs.readFileSync(path.join(mobileRoot, 'app.json'), 'utf8')).expo;
   const pkgJson = JSON.parse(fs.readFileSync(path.join(mobileRoot, 'package.json'), 'utf8'));
   assert.equal(appJson.name, 'APundi');
-  assert.equal(appJson.version, '1.2.0');
-  assert.equal(pkgJson.version, '1.2.0');
+  assert.equal(appJson.version, '1.2.1');
+  assert.equal(pkgJson.version, '1.2.1');
 
   for (const rel of [
     'app/_layout.tsx',
